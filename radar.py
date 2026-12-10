@@ -18,7 +18,7 @@ from datetime import date
 from radar import config, contacts, qualify, scoring
 from radar.models import Company, company_key
 from radar.search import CALLS
-from radar.sources import ats, linkedin, yc
+from radar.sources import ats, linkedin, linkedin_apify, yc
 from radar.store import open_store
 
 log = logging.getLogger("radar")
@@ -39,9 +39,17 @@ def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
     quick=True (test runs): first LinkedIn page per title only, and skip the ATS source."""
     found: list[tuple[dict, object]] = []
     if s.sources.get("linkedin"):
-        log.info("LinkedIn public jobs: %d titles in %s, last %d day(s)%s", len(s.titles), s.location, days,
-                 " (quick: first page per title)" if quick else "")
-        found += linkedin.collect(s.titles, s.location, days, max_results=25 if quick else linkedin.LINKEDIN_CAP)
+        mode = s.raw.get("linkedin_mode", "apify")
+        per_title = 25 if quick else linkedin.LINKEDIN_CAP
+        log.info("LinkedIn jobs via %s: %d titles in %s, last %d day(s)%s", mode, len(s.titles), s.location,
+                 days, " (quick: 25 per title)" if quick else "")
+        if mode == "apify":
+            found += linkedin_apify.collect(s.titles, s.location, days, s.apify_token,
+                                            s.raw.get("apify_actor", "leadharbor/linkedin-jobs-scraper"),
+                                            per_title=per_title,
+                                            details=bool(s.raw.get("apify_fetch_details", False)))
+        else:
+            found += linkedin.collect(s.titles, s.location, days, max_results=per_title)
     if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
         found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)
@@ -51,6 +59,7 @@ def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
         c = companies.setdefault(company_key(info["name"]), Company(name=info["name"]))
         c.jobs.append(job)
         c.linkedin_url = c.linkedin_url or info.get("linkedin_url", "")
+        c.description = c.description or info.get("description", "")
     if s.sources.get("yc"):
         for c in yc.collect(s.location, s.size_min, s.size_max):
             companies.setdefault(c.key, c)
@@ -62,7 +71,7 @@ def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
 def describe(c: Company, s) -> None:
     """Get text for the LLM: newest LinkedIn job description, else the homepage."""
     li_jobs = sorted((j for j in c.jobs if j.job_id), key=lambda j: j.posted, reverse=True)
-    if li_jobs:
+    if li_jobs and not c.description:          # Apify may already have given us the description
         c.description = linkedin.job_description(li_jobs[0].job_id)
     if not c.description:
         c.website = c.website or qualify.find_website(c.name, s.serper_key)

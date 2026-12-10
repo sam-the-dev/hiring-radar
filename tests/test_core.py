@@ -16,7 +16,7 @@ from unittest import mock
 
 from radar import contacts, emails, scoring
 from radar.models import Company, Job, company_key
-from radar.sources import ats, linkedin
+from radar.sources import ats, linkedin, linkedin_apify
 from radar.store import CsvStore
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -89,6 +89,25 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(cards[0]["job_id"], "4100000001")
         self.assertEqual(cards[0]["posted"], "2026-12-08")
         self.assertEqual(cards[0]["company_url"], "https://in.linkedin.com/company/leadkart")
+
+    def test_apify_rows_both_actors(self):
+        lh = {"jobId": "9", "title": "SDR", "company": "LeadKart", "companyUrl": "https://in.linkedin.com/company/leadkart?x=1",
+              "location": "Pune", "postedAt": "2026-12-08T10:00:00Z", "url": "https://in.linkedin.com/jobs/view/9?trk=a"}
+        fc = {"jobId": 9, "title": "SDR", "companyName": "LeadKart", "jobUrl": "https://in.linkedin.com/jobs/view/9",
+              "description": "We sell to SMBs"}
+        info, job = linkedin_apify.to_job(lh)
+        self.assertEqual((info["name"], job.job_id, job.posted, job.url),
+                         ("LeadKart", "9", "2026-12-08", "https://in.linkedin.com/jobs/view/9"))
+        self.assertEqual(info["linkedin_url"], "https://in.linkedin.com/company/leadkart")
+        info, job = linkedin_apify.to_job(fc)
+        self.assertEqual((info["name"], info["description"], job.job_id), ("LeadKart", "We sell to SMBs", "9"))
+        self.assertIsNone(linkedin_apify.to_job({"title": "SDR"}))
+
+    def test_apify_input_per_actor(self):
+        a = linkedin_apify.build_input("leadharbor/linkedin-jobs-scraper", ["SDR"], "India", 30, 25, False)
+        self.assertEqual((a["datePosted"], a["maxJobsPerKeyword"]), ("month", 25))
+        b = linkedin_apify.build_input("fetch_cat/linkedin-jobs-scraper", ["SDR", "BDR"], "India", 1, 25, False)
+        self.assertEqual((b["datePosted"], b["maxItems"]), ("past24h", 50))
 
     def test_ats_helpers(self):
         self.assertEqual(ats.extract_slug("lever", "https://jobs.lever.co/leadkart/abc"), "leadkart")
@@ -182,6 +201,7 @@ class TestEndToEnd(unittest.TestCase):
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
                 mock.patch.object(enrich_cli, "open_store", lambda s: store),
                 mock.patch("radar.sources.linkedin.collect", lambda *a, **kw: list(jobs)),
+                mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.sources.linkedin.job_description", lambda jid: "B2B SaaS hiring SDRs"),
                 mock.patch("radar.qualify.ask_llm", lambda c, s: verdicts.get(c.name, {})),
                 mock.patch("radar.sources.ats.google", fake_google),

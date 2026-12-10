@@ -23,6 +23,7 @@ class Settings:
     groq_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", ""))
     openrouter_key: str = field(default_factory=lambda: os.getenv("OPENROUTER_API_KEY", ""))
     llm_model_override: str = field(default_factory=lambda: os.getenv("LLM_MODEL", ""))
+    apify_token: str = field(default_factory=lambda: os.getenv("APIFY_TOKEN", ""))
     hunter_key: str = field(default_factory=lambda: os.getenv("HUNTER_API_KEY", ""))
     apollo_key: str = field(default_factory=lambda: os.getenv("APOLLO_API_KEY", ""))
     sheet_id: str = field(default_factory=lambda: os.getenv("GOOGLE_SHEET_ID", ""))

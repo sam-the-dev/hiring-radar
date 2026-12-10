@@ -21,7 +21,8 @@ STAGE 2  python enrich.py           (when you want emails)
 | `config.yaml` | What to search: location, title families, sources, personas, min score. **Edit this, not the code.** |
 | `radar.py` | Stage 1 runner |
 | `enrich.py` | Stage 2 runner |
-| `radar/sources/linkedin.py` | LinkedIn's public job search (logged-out pages, no account), paged up to ~1,000 results per title |
+| `radar/sources/linkedin_apify.py` | LinkedIn jobs via an Apify actor (default, fast, ~$1 per 1,000 jobs) |
+| `radar/sources/linkedin.py` | LinkedIn's public job search called directly (free, slow fallback: `linkedin_mode: guest`) |
 | `radar/sources/ats.py` | Lever / Greenhouse / Ashby public job APIs, discovered via Google |
 | `radar/sources/yc.py` | YC companies marked hiring (off by default) |
 | `radar/qualify.py` | LLM reads the job description (or homepage): B2B? sales-led? staffing firm? size? |
@@ -45,6 +46,7 @@ Keys (`.env`):
 | Key | Needed for | Required? |
 |---|---|---|
 | `SERPER_API_KEY` | Google search: ATS discovery, decision makers, websites | Yes |
+| `APIFY_TOKEN` | LinkedIn jobs via Apify (`linkedin_mode: apify`, the default) | Yes, unless you switch to `guest` |
 | `LLM_PROVIDER` + `GROQ_API_KEY` (or OpenRouter / Gemini) | Qualifying companies (without it, unknowns get half points). Groq's free tier needs no prepayment | Recommended |
 | `HUNTER_API_KEY` | Email finder + verifier in stage 2 | Optional |
 | `APOLLO_API_KEY` | Email match in stage 2 | Optional |
@@ -63,11 +65,11 @@ python enrich.py                       # emails for ticked rows
 
 ## Run it daily for free
 
-`.github/workflows/daily.yml` runs stage 1 at 8:00 AM IST. `.github/workflows/enrich.yml` runs stage 2 every 3 hours (and from the Actions tab whenever you like). Add repo secrets: `SERPER_API_KEY`, `GROQ_API_KEY`, `HUNTER_API_KEY`, `APOLLO_API_KEY`, `GOOGLE_SHEET_ID`, `GOOGLE_CREDENTIALS_JSON` (paste the whole JSON).
+`.github/workflows/daily.yml` runs stage 1 at 8:00 AM IST. `.github/workflows/enrich.yml` runs stage 2 every 3 hours (and from the Actions tab whenever you like). Add repo secrets: `SERPER_API_KEY`, `APIFY_TOKEN`, `GROQ_API_KEY`, `HUNTER_API_KEY`, `APOLLO_API_KEY`, `GOOGLE_SHEET_ID`, `GOOGLE_CREDENTIALS_JSON` (paste the whole JSON).
 
 ## Honest limits
 
-- LinkedIn's public search caps at ~1,000 results per title and rate-limits fast requests. The tool waits 2 to 4 seconds between pages and backs off on limits. From GitHub's servers LinkedIn may block more often than from a home connection. If that happens, run stage 1 from your PC or switch that source to an Apify LinkedIn-jobs actor.
+- LinkedIn search caps at ~1,000 results per title, with Apify or without. Apify costs money per job (check the actor's Pricing tab). The free `guest` mode waits 2 to 4 seconds between pages, so a backfill can take an hour.
 - Decision makers come from Google's index of public LinkedIn profiles. Glance at each before reaching out.
 - Emails marked `guess` or `catch-all` are unconfirmed. Only `verified` is safe for volume sending.
 - Not built yet: Keka careers pages, a "hiring surge" alert for companies already in the Sheet, and a morning email digest.

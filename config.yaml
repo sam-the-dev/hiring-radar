@@ -34,9 +34,17 @@ title_families:
     - n8n
 
 sources:
-  linkedin: true             # LinkedIn public job search (no login). Main source.
+  linkedin: true             # LinkedIn jobs (no login). Main source.
   ats: true                  # Lever / Greenhouse / Ashby via Google
   yc: false                  # YC "hiring" list. Has no job titles, so off by default.
+
+# How to read LinkedIn jobs:
+#   apify  = fast (parallel, Apify's proxies), costs ~$1 per 1,000 jobs. Needs APIFY_TOKEN in .env.
+#   guest  = free, calls LinkedIn's public pages directly with 2-4s waits (slow: up to an hour for a backfill).
+linkedin_mode: apify
+apify_actor: leadharbor/linkedin-jobs-scraper    # or fetch_cat/linkedin-jobs-scraper
+apify_fetch_details: false   # true = descriptions from Apify (+$1 per 1,000 jobs). false = we fetch
+                             # ONE description per NEW company ourselves (free, ~2s each).
 
 # Companies to always skip (job aggregators, staffing firms posting for clients). Lowercase.
 exclude_companies:
