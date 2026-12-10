@@ -117,10 +117,21 @@ class TestParsing(unittest.TestCase):
         old = {"id": "1", "title": "SDR", "companyName": "OldCo", "postedAt": "2020-01-01"}
         new = {"id": "2", "title": "SDR", "companyName": "NewCo", "postedAt": date.today().isoformat()}
         fake = {"POST": {"data": {"id": "r", "status": "SUCCEEDED", "defaultDatasetId": "d"}}}
-        with mock.patch("radar.sources.linkedin_apify._request",
-                        lambda m, path, tok, **kw: fake["POST"] if m == "POST" else [old, new]):
+        calls = []
+
+        def fake_request(m, path, tok, **kw):
+            calls.append(path)
+            return fake["POST"] if m == "POST" else [old, new]
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(linkedin_apify, "CACHE_DIR", tmp), \
+                mock.patch("radar.sources.linkedin_apify._request", fake_request):
             got = linkedin_apify.collect(["SDR"], "India", 30, "tok")
-        self.assertEqual([i["name"] for i, _ in got], ["NewCo"])
+            self.assertEqual([i["name"] for i, _ in got], ["NewCo"])
+            n = len(calls)
+            again = linkedin_apify.collect(["SDR"], "India", 30, "tok")      # same search, same day
+            self.assertEqual(len(calls), n)                                   # served from the saved copy: $0
+            self.assertEqual([i["name"] for i, _ in again], ["NewCo"])
 
     def test_curious_coder_input(self):
         a = linkedin_apify.build_input("curious_coder/linkedin-jobs-scraper", ["SDR", "Inside Sales"], "India", 30, None)
@@ -146,6 +157,56 @@ class TestLLMParsing(unittest.TestCase):
     def test_strips_code_fences(self):
         from radar import qualify
         self.assertEqual(qualify._parse_json('```json\n{"is_b2b": true}\n```'), {"is_b2b": True})
+
+
+class TestModelChain(unittest.TestCase):
+    """Groq: 'daily limit' on one model -> next model. All used up -> out_of_quota()."""
+
+    def setUp(self):
+        from radar import qualify
+        self.q = qualify
+        qualify._EXHAUSTED.clear()
+        qualify._OUT_OF_QUOTA["done"] = False
+        qualify._LLM_DISABLED["reason"] = ""
+        self.settings = SimpleNamespace(llm_provider="groq", llm_key="k", llm_model_override="", my_offer="x",
+                                        raw={"llm_models": ["big", "small"]})
+        self.company = Company(name="Acme", description="We sell CRM software to banks")
+
+    tearDown = setUp
+
+    def _limit(self, *a, **kw):
+        import requests
+        resp = requests.Response()
+        resp.status_code, resp.headers["retry-after"] = 429, "7200"
+        raise requests.HTTPError(response=resp)
+
+    def test_falls_back_to_next_model(self):
+        used = []
+
+        def fake(prompt, key, model, url):
+            used.append(model)
+            if model == "big":
+                self._limit()
+            return {"is_b2b": True}
+
+        with mock.patch.object(self.q, "_openai_compatible", fake):
+            self.assertEqual(self.q.ask_llm(self.company, self.settings), {"is_b2b": True})
+            self.assertEqual(self.q.ask_llm(self.company, self.settings), {"is_b2b": True})
+        self.assertEqual(used, ["big", "small", "small"])     # never asks the used-up model again
+        self.assertFalse(self.q.out_of_quota())
+
+    def test_all_used_up(self):
+        with mock.patch.object(self.q, "_openai_compatible", self._limit):
+            self.assertEqual(self.q.ask_llm(self.company, self.settings), {})
+        self.assertTrue(self.q.out_of_quota())
+
+    def test_long_text_is_trimmed(self):
+        seen = {}
+        self.company.description = "x" * 20000
+        with mock.patch.object(self.q, "_openai_compatible",
+                               lambda p, k, m, u: seen.setdefault("len", len(p)) and {}):
+            self.q.ask_llm(self.company, self.settings)
+        self.assertLess(seen["len"], 6000)
 
 
 class TestNames(unittest.TestCase):
@@ -234,6 +295,7 @@ class TestEndToEnd(unittest.TestCase):
             enrich_cli = load_script("enrich")
             patches = [
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
+                mock.patch.object(radar_cli, "PENDING_FILE", os.path.join(tmp, "pending.json")),
                 mock.patch.object(enrich_cli, "open_store", lambda s: store),
                 mock.patch("radar.sources.linkedin.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
@@ -271,6 +333,58 @@ class TestEndToEnd(unittest.TestCase):
                 self.assertEqual(row["Email"], "rohan.mehta@leadkart.com")
                 self.assertEqual(row["Find email"], "FALSE")
                 self.assertEqual(row["Website"], "https://www.leadkart.com")
+            finally:
+                mock.patch.stopall()
+
+
+    def test_ai_runs_out_then_next_run_continues(self):
+        jobs = [({"name": n, "linkedin_url": "", "description": "B2B SaaS", "size": 40},
+                 Job("SDR", "India", f"u{i}", posted=date.today().isoformat(), source="linkedin", job_id=str(i)))
+                for i, n in enumerate(["Alpha", "Beta", "Gamma"])]
+        ok = {"is_b2b": True, "sales_led": True, "is_staffing": False}
+        quota = {"left": 1}
+
+        def fake_llm(c, s):
+            if quota["left"] <= 0:
+                return {}
+            quota["left"] -= 1
+            return ok
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CsvStore(os.path.join(tmp, "leads.csv"))
+            radar_cli = load_script("radar")
+            pending = os.path.join(tmp, "pending.json")
+            patches = [
+                mock.patch.object(radar_cli, "open_store", lambda s: store),
+                mock.patch.object(radar_cli, "PENDING_FILE", pending),
+                mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
+                mock.patch("radar.qualify.ask_llm", fake_llm),
+                mock.patch("radar.qualify.out_of_quota", lambda: quota["left"] <= 0 and quota.get("tried", False)),
+                mock.patch("radar.sources.ats.google", fake_google),
+                mock.patch("radar.contacts.google", fake_google),
+                mock.patch.dict(os.environ, {"SERPER_API_KEY": "k", "GROQ_API_KEY": "k"}),
+                mock.patch.object(sys, "argv", ["radar.py", "--config", os.path.join(ROOT, "config.yaml")]),
+            ]
+            for p in patches:
+                p.start()
+            try:
+                orig = fake_llm
+
+                def llm(c, s):                     # second call finds the AI used up
+                    if quota["left"] <= 0:
+                        quota["tried"] = True
+                    return orig(c, s)
+
+                with mock.patch("radar.qualify.ask_llm", llm):
+                    radar_cli.main()
+                self.assertEqual(len(read_rows(store.path)), 1)          # Alpha checked and saved
+                self.assertTrue(os.path.exists(pending))                  # Beta + Gamma parked
+
+                quota.update(left=5, tried=False)                         # next day: fresh allowance
+                with mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: []), \
+                        mock.patch("radar.qualify.ask_llm", llm):
+                    radar_cli.main()
+                self.assertEqual(sorted(r["Company"] for r in read_rows(store.path)), ["Alpha", "Beta", "Gamma"])
             finally:
                 mock.patch.stopall()
 

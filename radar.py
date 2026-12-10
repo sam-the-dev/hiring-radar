@@ -10,13 +10,16 @@ Emails are NOT looked up here. Tick "Find email" on rows you want, then run enri
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import os
 import sys
 import time
+from dataclasses import asdict
 from datetime import date
 
 from radar import config, contacts, qualify, scoring
-from radar.models import Company, Contact, company_key
+from radar.models import Company, Contact, Job, company_key
 from radar.search import CALLS
 from radar.sources import ats, linkedin, linkedin_apify, yc
 from radar.store import open_store
@@ -45,7 +48,7 @@ def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
         if mode == "apify":
             found += linkedin_apify.collect(s.titles, s.location, days, s.apify_token,
                                             s.raw.get("apify_actor", linkedin_apify.DEFAULT_ACTOR),
-                                            per_title=25 if quick else None,
+                                            per_title=25 if quick else s.raw.get("apify_max_per_title"),
                                             details=bool(s.raw.get("apify_company_details", True)))
         else:
             found += linkedin.collect(s.titles, s.location, days,
@@ -110,6 +113,89 @@ def to_row(c: Company) -> dict:
     }
 
 
+BATCH = 20                                   # save to the sheet every 20 companies
+PENDING_FILE = "output/pending.json"         # companies waiting for the AI (free daily limit reached)
+
+
+def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company, str]], list[Company]]:
+    """Qualify -> score -> find people for one batch. Returns (leads, skipped, left_for_next_run)."""
+    keep, skipped = [], []
+    for n, c in enumerate(batch):
+        if c.size is not None and not (s.size_min <= c.size <= s.size_max):
+            skipped.append((c, f"size {c.size} outside {s.size_min}-{s.size_max}"))   # no AI call wasted
+            log.info("  %-30s skipped: %d employees", c.name[:30], c.size)
+            continue
+        describe(c, s)
+        verdict = qualify.ask_llm(c, s)
+        if qualify.out_of_quota():
+            left = batch[n:]
+            return find_people(keep, s, skipped), skipped, left
+        qualify.apply_verdict(c, verdict)
+        c.intent = scoring.intent_score(c)
+        c.fit = scoring.fit_score(c, s.size_min, s.size_max)
+        if c.is_staffing:
+            skipped.append((c, "staffing / posting for a client"))
+        elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with perfect reach
+            skipped.append((c, "low intent + fit"))
+        else:
+            keep.append(c)
+        log.info("  %-30s intent %2d  fit %2d  %s", c.name[:30], c.intent, c.fit, c.what_they_do[:50])
+    return find_people(keep, s, skipped), skipped, []
+
+
+def find_people(keep: list[Company], s, skipped: list) -> list[Company]:
+    """Decision makers (persona waterfall), only for companies still in the running."""
+    leads = []
+    for c in keep:
+        contacts.find_contacts(c, s.raw, s.serper_key)
+        c.reach = scoring.reach_score(c)
+        if c.score >= s.min_score:
+            leads.append(c)
+        else:
+            skipped.append((c, "low score"))
+        log.info("  %-30s %3d/100  %s", c.name[:30], c.score,
+                 f"{c.primary.name} ({c.primary.title})" if c.primary else "no contact found")
+    return leads
+
+
+def save(store, leads: list[Company], skipped: list[tuple[Company, str]]) -> None:
+    """New rows only. Skipped companies are remembered so we never pay to re-check them."""
+    leads.sort(key=lambda c: -c.score)
+    store.append([to_row(c) for c in leads])
+    store.skip([{"Key": c.key, "Date": date.today().isoformat(), "Company": c.name, "Score": c.score,
+                 "Reason": why} for c, why in skipped])
+
+
+def save_pending(parked: list[Company]) -> None:
+    if not parked and not os.path.exists(PENDING_FILE):
+        return
+    os.makedirs(os.path.dirname(PENDING_FILE), exist_ok=True)
+    data = [{"name": c.name, "linkedin_url": c.linkedin_url, "description": c.description,
+             "website": c.website, "size": c.size, "jobs": [asdict(j) for j in c.jobs],
+             "poster": asdict(c.poster) if c.poster else None} for c in parked]
+    with open(PENDING_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+
+
+def load_pending() -> dict[str, Company]:
+    if not os.path.exists(PENDING_FILE):
+        return {}
+    try:
+        with open(PENDING_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for d in data:
+        c = Company(name=d["name"], linkedin_url=d.get("linkedin_url", ""), description=d.get("description", ""),
+                    website=d.get("website", ""), size=d.get("size"))
+        c.jobs = [Job(**j) for j in d.get("jobs", [])]
+        if d.get("poster"):
+            c.poster = Contact(**d["poster"])
+        out[c.key] = c
+    return out
+
+
 def main() -> int:
     a = parse_args()
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
@@ -122,54 +208,37 @@ def main() -> int:
     # 1. Collect + dedupe against everything we've ever stored
     log.info("STEP 1/4  Collecting jobs")
     companies = gather(s, days, quick=bool(a.max_companies))
+    waiting = load_pending()
+    for k, c in waiting.items():                 # companies parked last time because the AI ran out
+        companies.setdefault(k, c)
     seen = store.keys()
     new = [c for k, c in companies.items() if k not in seen]
-    log.info("  %d companies hiring, %d already in your sheet, %d new", len(companies), len(companies) - len(new), len(new))
+    log.info("  %d companies hiring (%d from the waiting list), %d already in your sheet, %d new",
+             len(companies), len(waiting), len(companies) - len(new), len(new))
     if a.max_companies:
         new = new[:a.max_companies]
 
-    # 2. Qualify (LLM) + intent/fit scores
-    log.info("STEP 2/4  Qualifying %d new companies", len(new))
-    keep, skipped = [], []
-    for c in new:
-        if c.size is not None and not (s.size_min <= c.size <= s.size_max):
-            skipped.append((c, f"size {c.size} outside {s.size_min}-{s.size_max}"))   # no AI call wasted
-            log.info("  %-30s skipped: %d employees", c.name[:30], c.size)
-            continue
-        describe(c, s)
-        qualify.apply_verdict(c, qualify.ask_llm(c, s))
-        c.intent = scoring.intent_score(c)
-        c.fit = scoring.fit_score(c, s.size_min, s.size_max)
-        if c.is_staffing:
-            skipped.append((c, "staffing / posting for a client"))
-        elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with perfect reach
-            skipped.append((c, "low intent + fit"))
-        else:
-            keep.append(c)
-        log.info("  %-30s intent %2d  fit %2d  %s", c.name[:30], c.intent, c.fit, c.what_they_do[:50])
+    # 2-4 in batches, saving after each batch, so a crash or Ctrl+C loses at most one batch.
+    total_leads = total_skipped = 0
+    parked: list[Company] = []
+    for i in range(0, len(new), BATCH):
+        batch = new[i:i + BATCH]
+        log.info("BATCH %d-%d of %d", i + 1, i + len(batch), len(new))
+        leads, skipped, left = process(batch, s)
+        save(store, leads, skipped)
+        total_leads += len(leads)
+        total_skipped += len(skipped)
+        if left:                                  # AI used up: park this batch's rest + everything after it
+            parked = left + new[i + BATCH:]
+            break
+    if parked or not a.max_companies:            # test runs don't clear the waiting list
+        save_pending(parked)
+    if parked:
+        log.warning("%d companies are waiting for the AI. They'll be checked first on your next run "
+                    "(saved in %s).", len(parked), PENDING_FILE)
 
-    # 3. Decision makers (persona waterfall), only for companies still in the running
-    log.info("STEP 3/4  Finding decision makers for %d companies", len(keep))
-    leads = []
-    for c in keep:
-        contacts.find_contacts(c, s.raw, s.serper_key)
-        c.reach = scoring.reach_score(c)
-        if c.score >= s.min_score:
-            leads.append(c)
-        else:
-            skipped.append((c, "low score"))
-        log.info("  %-30s %3d/100  %s", c.name[:30], c.score,
-                 f"{c.primary.name} ({c.primary.title})" if c.primary else "no contact found")
-
-    # 4. Save (new rows only). Skipped companies are remembered so we never pay to re-check them.
-    log.info("STEP 4/4  Saving")
-    leads.sort(key=lambda c: -c.score)
-    store.append([to_row(c) for c in leads])
-    store.skip([{"Key": c.key, "Date": date.today().isoformat(), "Company": c.name, "Score": c.score,
-                 "Reason": why} for c, why in skipped])
-
-    log.info("Done in %.0fs. %d new leads, %d skipped. Serper credits used: %d",
-             time.time() - started, len(leads), len(skipped), CALLS["count"])
+    log.info("Done in %.0fs. %d new leads, %d skipped, %d waiting. Serper credits used: %d",
+             time.time() - started, total_leads, total_skipped, len(parked), CALLS["count"])
     return 0
 
 

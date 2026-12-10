@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -95,7 +96,8 @@ Text: {text}
 
 
 def _parse_json(text: str) -> dict:
-    """Models sometimes wrap JSON in ```json fences; strip them before parsing."""
+    """Models sometimes wrap JSON in ```json fences or add <think> notes; strip them before parsing."""
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     return json.loads(text)
 
@@ -111,11 +113,18 @@ def _gemini(prompt: str, key: str, model: str) -> dict:
 
 def _openai_compatible(prompt: str, key: str, model: str, base_url: str) -> dict:
     """Groq and OpenRouter both speak the OpenAI chat format, so one function serves both."""
+    body = {"model": model, "temperature": 0.1, "response_format": {"type": "json_object"},
+            "messages": [{"role": "user", "content": prompt}]}
+    extras = {}
+    if "gpt-oss" in model:
+        extras = {"reasoning_effort": "low"}       # less "thinking" = fewer tokens used from the daily allowance
+    elif "qwen" in model:
+        extras = {"reasoning_format": "hidden"}
     resp = SESSION.post(f"{base_url}/chat/completions", timeout=60,
-                        headers={"Authorization": f"Bearer {key}"},
-                        json={"model": model, "temperature": 0.1,
-                              "response_format": {"type": "json_object"},
-                              "messages": [{"role": "user", "content": prompt}]})
+                        headers={"Authorization": f"Bearer {key}"}, json={**body, **extras})
+    if resp.status_code == 400 and extras:     # model doesn't know the extra setting: try plain
+        resp = SESSION.post(f"{base_url}/chat/completions", timeout=60,
+                            headers={"Authorization": f"Bearer {key}"}, json=body)
     resp.raise_for_status()
     return _parse_json(resp.json()["choices"][0]["message"]["content"])
 
@@ -128,32 +137,92 @@ PROVIDERS = {   # name -> (base_url or None for Gemini)
 
 
 _LLM_DISABLED = {"reason": ""}     # set once the key is rejected, so we don't repeat the same error 100 times
+_OUT_OF_QUOTA = {"done": False}    # every model in the chain has used up today's free allowance
+_EXHAUSTED: set[str] = set()       # models that hit their daily limit this run
+MAX_TEXT_CHARS = 3000              # ~800 tokens; job descriptions can be 3x longer and the rest is fluff
+SHORT_WAIT_LIMIT = 90              # Groq says "wait N seconds": wait if N is small, else move to the next model
+
+# Free Groq models, best first. Each has its OWN daily allowance (about 200K tokens/day each),
+# so when one runs out we move to the next. Override the list with llm_models in config.yaml.
+DEFAULT_MODEL_CHAIN = {
+    "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+}
+
+
+def out_of_quota() -> bool:
+    """True once every model has used up its free daily allowance. radar.py then stops and queues the rest."""
+    return _OUT_OF_QUOTA["done"]
+
+
+def _retry_after(resp) -> float:
+    try:
+        return float(resp.headers.get("retry-after", "0"))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def model_chain(settings) -> list[str]:
+    custom = settings.raw.get("llm_models") if hasattr(settings, "raw") else None
+    if getattr(settings, "llm_model_override", ""):
+        return [settings.llm_model_override]
+    if custom:
+        return list(custom)
+    return DEFAULT_MODEL_CHAIN.get(settings.llm_provider, [settings.llm_model])
 
 
 def ask_llm(company: Company, settings) -> dict:
-    """Ask the configured LLM (LLM_PROVIDER in .env). {} if no key, no text, or any failure."""
-    provider, key, model = settings.llm_provider, settings.llm_key, settings.llm_model
-    if _LLM_DISABLED["reason"] or not key or not company.description or provider not in PROVIDERS:
+    """Ask the configured LLM (LLM_PROVIDER in .env). {} if no key, no text, or any failure.
+    Groq: tries each model in the chain. "Slow down, wait 20s" -> we wait. "Daily limit reached" -> next model.
+    All models used up -> out_of_quota() turns True and radar.py parks the remaining companies for the next run."""
+    provider, key = settings.llm_provider, settings.llm_key
+    if _LLM_DISABLED["reason"] or _OUT_OF_QUOTA["done"] or not key or not company.description \
+            or provider not in PROVIDERS:
         return {}
-    prompt = PROMPT.format(name=company.name, signal=company.signal, text=company.description,
+    prompt = PROMPT.format(name=company.name, signal=company.signal, text=company.description[:MAX_TEXT_CHARS],
                            offer=getattr(settings, "my_offer", "") or "B2B outbound and sales automation")
-    try:
-        if provider == "gemini":
-            return _gemini(prompt, key, model)
-        return _openai_compatible(prompt, key, model, PROVIDERS[provider])
-    except requests.HTTPError as exc:
-        code = exc.response.status_code if exc.response is not None else 0
-        if code in (401, 403):
-            _LLM_DISABLED["reason"] = f"{provider} rejected the API key (HTTP {code})"
-            log.error("%s. Check the %s_API_KEY line in .env (no quotes, no spaces). "
-                      "Continuing WITHOUT AI qualification for this run.", _LLM_DISABLED["reason"], provider.upper())
+    for model in model_chain(settings):
+        if model in _EXHAUSTED:
+            continue
+        for _ in range(4):
+            try:
+                if provider == "gemini":
+                    return _gemini(prompt, key, model)
+                return _openai_compatible(prompt, key, model, PROVIDERS[provider])
+            except requests.HTTPError as exc:
+                resp = exc.response
+                code = resp.status_code if resp is not None else 0
+                if code in (401, 403):
+                    _LLM_DISABLED["reason"] = f"{provider} rejected the API key (HTTP {code})"
+                    log.error("%s. Check the %s_API_KEY line in .env (no quotes, no spaces). "
+                              "Continuing WITHOUT AI qualification for this run.", _LLM_DISABLED["reason"],
+                              provider.upper())
+                    return {}
+                if code == 429:
+                    wait = _retry_after(resp)
+                    if 0 < wait <= SHORT_WAIT_LIMIT:
+                        log.info("  AI says slow down: waiting %.0fs", wait)
+                        time.sleep(wait + 1)
+                        continue
+                    if wait == 0:          # no hint: short pause, then try again
+                        time.sleep(15)
+                        continue
+                    _EXHAUSTED.add(model)
+                    log.warning("  AI model %s used up its free daily limit. Switching to the next one.", model)
+                    break
+                if code in (400, 404) and resp is not None and "model" in resp.text.lower():
+                    _EXHAUSTED.add(model)   # model renamed/retired: skip it
+                    log.warning("  AI model %s is not available (%s). Skipping it.", model, code)
+                    break
+                log.warning("LLM (%s) failed for %s: %s", model, company.name, exc)
+                return {}
+            except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
+                log.warning("LLM (%s) failed for %s: %s", model, company.name, exc)
+                return {}
         else:
-            log.warning("LLM (%s) failed for %s: %s", provider, company.name, exc)
-        return {}
-    except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
-        log.warning("LLM (%s) failed for %s: %s", provider, company.name, exc)
-        return {}
-
+            _EXHAUSTED.add(model)          # kept being told to slow down; try the next model
+    _OUT_OF_QUOTA["done"] = True
+    log.warning("All free AI models are used up for today. The remaining companies wait for the next run.")
+    return {}
 
 def apply_verdict(company: Company, v: dict) -> None:
     company.is_b2b = v.get("is_b2b")

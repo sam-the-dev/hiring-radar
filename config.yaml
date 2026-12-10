@@ -43,6 +43,7 @@ sources:
 #   guest  = free, calls LinkedIn's public pages directly with 2-4s waits (slow: up to an hour for a backfill).
 linkedin_mode: apify
 apify_actor: curious_coder/linkedin-jobs-scraper   # also works: leadharbor/..., fetch_cat/linkedin-jobs-scraper
+apify_max_per_title: 300     # cost cap: at most this many jobs per title (~$2 per 1,000 jobs). Remove for "everything".
 apify_company_details: true   # company size, website, description per job (slower run; check actor pricing)
 
 # Companies to always skip (job aggregators, staffing firms posting for clients). Lowercase.
@@ -79,6 +80,10 @@ persona_keywords:
 
 # Score = Intent (max 40) + Fit (max 40) + Reachability (max 20) = 0..100
 min_score: 50
+
+# AI models tried in order (Groq free tier). Each has its own daily allowance. When one runs out we use the next.
+# When all run out, the remaining companies wait in output/pending.json and are checked first on the next run.
+llm_models: [openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b]
 
 # What YOU offer. The AI uses this to write the "Where I can help" column for each company.
 # Change it any time (e.g. for AcquireFlow later) and new rows will use the new text.

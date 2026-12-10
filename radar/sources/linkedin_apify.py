@@ -29,7 +29,10 @@ API flow (https://docs.apify.com/api/v2):
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 import time
 from datetime import date, timedelta
 from urllib.parse import urlencode
@@ -119,13 +122,26 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
     if not token:
         raise SystemExit("APIFY_TOKEN is missing in .env (needed because linkedin_mode is 'apify').")
     payload = build_input(actor, titles, location, days, per_title, details)
+    cache = _cache_path(actor, payload)
+    items = _load_cache(cache)
+    if items is not None:
+        log.info("  Re-using today's saved Apify results (%d rows, $0): %s", len(items), cache)
+        return _to_jobs(items, days, 0)
     waited = 0
     try:
         run = _request("POST", f"/acts/{actor.replace('/', '~')}/runs", token, json=payload)["data"]
         log.info("  Apify run started: %s, %d titles%s", actor, len(titles),
                  f", up to {per_title} jobs each" if per_title else "")
         while run["status"] in ("READY", "RUNNING") and waited < MAX_WAIT_SECONDS:
-            time.sleep(POLL_SECONDS)
+            try:
+                time.sleep(POLL_SECONDS)
+            except KeyboardInterrupt:      # Ctrl+C: stop the Apify run too, or it keeps running (and billing)
+                log.warning("  Stopping the Apify run so it doesn't keep charging you...")
+                try:
+                    _request("POST", f"/actor-runs/{run['id']}/abort", token)
+                except requests.RequestException:
+                    log.warning("  Could not stop it. Abort it by hand on apify.com > Runs.")
+                raise
             waited += POLL_SECONDS
             run = _request("GET", f"/actor-runs/{run['id']}", token)["data"]
             if waited % 60 == 0:
@@ -138,6 +154,39 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
         log.error("  Apify failed: %s", exc)
         return []
 
+    _save_cache(cache, items)
+    return _to_jobs(items, days, waited)
+
+
+CACHE_DIR = os.path.join("output", "apify_cache")
+
+
+def _cache_path(actor: str, payload: dict) -> str:
+    """Same search on the same day = same file. Re-running after a crash then costs $0 on Apify."""
+    digest = hashlib.sha1(json.dumps([actor, payload], sort_keys=True).encode()).hexdigest()[:10]
+    return os.path.join(CACHE_DIR, f"{date.today().isoformat()}_{digest}.json")
+
+
+def _load_cache(path: str):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _save_cache(path: str, items) -> None:
+    if not isinstance(items, list) or not items:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False)
+    except OSError as exc:
+        log.warning("  Could not save Apify results locally: %s", exc)
+
+
+def _to_jobs(items, days: int, waited: int) -> list[tuple[dict, Job]]:
     # The README says URL filters can be "auto-converted" after LinkedIn's AI-search change and that this
     # isn't guaranteed to work 100%. So we don't trust the date filter blindly: drop anything older here too.
     cutoff = (date.today() - timedelta(days=days)).isoformat()
