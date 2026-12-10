@@ -51,6 +51,16 @@ class CsvStore:
             w.writeheader()
             w.writerows(rows)
 
+    def _write_after_last(self, ws, values: list[list], input_option: str) -> None:
+        """Write rows right under the last filled row of column A.
+        We don't use Google's 'append': the tick-box column counts as 'filled' down to row 5000,
+        so 'append' would put new leads at the very bottom of the sheet."""
+        start = len(_retry(ws.col_values, 1)) + 1
+        end = start + len(values) - 1
+        if end > ws.row_count:
+            _retry(ws.add_rows, end - ws.row_count + 500)
+        _retry(ws.update, values, f"A{start}", value_input_option=input_option)
+
     def keys(self) -> set[str]:
         skipped = set()
         if os.path.exists(self.skipped_path):
@@ -123,17 +133,26 @@ class SheetStore:
             "rule": {"condition": {"type": "BOOLEAN"}, "strict": True},
         }}]})
 
+    def _write_after_last(self, ws, values: list[list], input_option: str) -> None:
+        """Write rows right under the last filled row of column A.
+        We don't use Google's 'append': the tick-box column counts as 'filled' down to row 5000,
+        so 'append' would put new leads at the very bottom of the sheet."""
+        start = len(_retry(ws.col_values, 1)) + 1
+        end = start + len(values) - 1
+        if end > ws.row_count:
+            _retry(ws.add_rows, end - ws.row_count + 500)
+        _retry(ws.update, values, f"A{start}", value_input_option=input_option)
+
     def keys(self) -> set[str]:
         return set(_retry(self.ws.col_values, 1)[1:]) | set(_retry(self.skipped_ws.col_values, 1)[1:])
 
     def append(self, rows: list[dict]) -> None:
         if rows:
-            _retry(self.ws.append_rows, [[r.get(c, "") for c in COLUMNS] for r in rows],
-                   value_input_option="USER_ENTERED")
+            self._write_after_last(self.ws, [[r.get(c, "") for c in COLUMNS] for r in rows], "USER_ENTERED")
 
     def skip(self, rows: list[dict]) -> None:
         if rows:
-            _retry(self.skipped_ws.append_rows, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in rows])
+            self._write_after_last(self.skipped_ws, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in rows], "RAW")
 
     def rows_to_enrich(self) -> list[tuple[int, dict]]:
         records = _retry(self.ws.get_all_records, expected_headers=COLUMNS)
