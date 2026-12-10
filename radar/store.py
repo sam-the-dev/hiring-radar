@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 import logging
 import os
+import time
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,22 @@ class CsvStore:
         self._write(rows)
 
 
+def _retry(fn, *args, **kwargs):
+    """Google closes connections that sit idle (e.g. while Apify runs for minutes).
+    The first call after that fails with 'connection aborted'. Trying again opens a fresh
+    connection and works, so we retry a few times instead of crashing the run."""
+    import requests
+
+    for attempt in range(4):
+        try:
+            return fn(*args, **kwargs)
+        except (requests.exceptions.ConnectionError, ConnectionError) as exc:
+            if attempt == 3:
+                raise
+            log.warning("Google Sheet connection dropped (%s). Retrying...", type(exc).__name__)
+            time.sleep(2 * (attempt + 1))
+
+
 class SheetStore:
     TAB = "Leads"
 
@@ -107,19 +124,19 @@ class SheetStore:
         }}]})
 
     def keys(self) -> set[str]:
-        return set(self.ws.col_values(1)[1:]) | set(self.skipped_ws.col_values(1)[1:])
+        return set(_retry(self.ws.col_values, 1)[1:]) | set(_retry(self.skipped_ws.col_values, 1)[1:])
 
     def append(self, rows: list[dict]) -> None:
         if rows:
-            self.ws.append_rows([[r.get(c, "") for c in COLUMNS] for r in rows],
-                                value_input_option="USER_ENTERED")
+            _retry(self.ws.append_rows, [[r.get(c, "") for c in COLUMNS] for r in rows],
+                   value_input_option="USER_ENTERED")
 
     def skip(self, rows: list[dict]) -> None:
         if rows:
-            self.skipped_ws.append_rows([[r.get(c, "") for c in SKIPPED_COLUMNS] for r in rows])
+            _retry(self.skipped_ws.append_rows, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in rows])
 
     def rows_to_enrich(self) -> list[tuple[int, dict]]:
-        records = self.ws.get_all_records(expected_headers=COLUMNS)
+        records = _retry(self.ws.get_all_records, expected_headers=COLUMNS)
         return [(i + 2, r) for i, r in enumerate(records)          # +2: header row + 1-based rows
                 if is_ticked(r.get("Find email")) and not r.get("Email")]
 
@@ -127,7 +144,7 @@ class SheetStore:
         cells = []
         for col_name, value in data.items():
             cells.append(self._gspread.Cell(ref, COLUMNS.index(col_name) + 1, value))
-        self.ws.update_cells(cells, value_input_option="USER_ENTERED")
+        _retry(self.ws.update_cells, cells, value_input_option="USER_ENTERED")
 
 
 def open_store(settings):
