@@ -106,8 +106,10 @@ def to_job(item: dict) -> tuple[dict, Job] | None:
 
 
 def _request(method: str, path: str, token: str, **kwargs):
+    # "Connection: close" = new connection per call. We poll every 10s and Apify drops idle keep-alive
+    # connections in between, which otherwise shows up as harmless "Retrying... RemoteDisconnected" warnings.
     resp = SESSION.request(method, f"{API}{path}", timeout=TIMEOUT,
-                           headers={"Authorization": f"Bearer {token}"}, **kwargs)
+                           headers={"Authorization": f"Bearer {token}", "Connection": "close"}, **kwargs)
     resp.raise_for_status()
     return resp.json()
 
