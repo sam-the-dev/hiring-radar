@@ -26,7 +26,8 @@ def parse_linkedin_title(title: str) -> tuple[str, str]:
     parts = [p.strip() for p in re.split(r"\s+[-–—]\s+", clean) if p.strip()]
     if not parts:
         return "", ""
-    return parts[0], (parts[1] if len(parts) > 1 else "")
+    name = parts[0].strip(" '\"\u2018\u2019\u201c\u201d.,")      # Google sometimes leaves stray quotes
+    return name, (parts[1] if len(parts) > 1 else "")
 
 
 def persona_order(size: int | None, cfg: dict) -> list[str]:

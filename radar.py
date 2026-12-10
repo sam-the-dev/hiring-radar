@@ -131,6 +131,10 @@ def main() -> int:
     log.info("STEP 2/4  Qualifying %d new companies", len(new))
     keep, skipped = [], []
     for c in new:
+        if c.size is not None and not (s.size_min <= c.size <= s.size_max):
+            skipped.append((c, f"size {c.size} outside {s.size_min}-{s.size_max}"))   # no AI call wasted
+            log.info("  %-30s skipped: %d employees", c.name[:30], c.size)
+            continue
         describe(c, s)
         qualify.apply_verdict(c, qualify.ask_llm(c, s))
         c.intent = scoring.intent_score(c)

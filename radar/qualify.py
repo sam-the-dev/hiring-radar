@@ -122,16 +122,28 @@ PROVIDERS = {   # name -> (base_url or None for Gemini)
 }
 
 
+_LLM_DISABLED = {"reason": ""}     # set once the key is rejected, so we don't repeat the same error 100 times
+
+
 def ask_llm(company: Company, settings) -> dict:
     """Ask the configured LLM (LLM_PROVIDER in .env). {} if no key, no text, or any failure."""
     provider, key, model = settings.llm_provider, settings.llm_key, settings.llm_model
-    if not key or not company.description or provider not in PROVIDERS:
+    if _LLM_DISABLED["reason"] or not key or not company.description or provider not in PROVIDERS:
         return {}
     prompt = PROMPT.format(name=company.name, signal=company.signal, text=company.description)
     try:
         if provider == "gemini":
             return _gemini(prompt, key, model)
         return _openai_compatible(prompt, key, model, PROVIDERS[provider])
+    except requests.HTTPError as exc:
+        code = exc.response.status_code if exc.response is not None else 0
+        if code in (401, 403):
+            _LLM_DISABLED["reason"] = f"{provider} rejected the API key (HTTP {code})"
+            log.error("%s. Check the %s_API_KEY line in .env (no quotes, no spaces). "
+                      "Continuing WITHOUT AI qualification for this run.", _LLM_DISABLED["reason"], provider.upper())
+        else:
+            log.warning("LLM (%s) failed for %s: %s", provider, company.name, exc)
+        return {}
     except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
         log.warning("LLM (%s) failed for %s: %s", provider, company.name, exc)
         return {}

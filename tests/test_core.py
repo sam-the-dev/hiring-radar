@@ -148,6 +148,12 @@ class TestLLMParsing(unittest.TestCase):
         self.assertEqual(qualify._parse_json('```json\n{"is_b2b": true}\n```'), {"is_b2b": True})
 
 
+class TestNames(unittest.TestCase):
+    def test_strips_stray_quotes(self):
+        self.assertEqual(contacts.parse_linkedin_title("'Sudarshan Rai - Chief Executive Officer - Pharmizza | LinkedIn"),
+                         ("Sudarshan Rai", "Chief Executive Officer"))
+
+
 class TestPersonaWaterfall(unittest.TestCase):
     def test_small_company_prefers_founder_then_sales_head(self):
         c = Company(name="LeadKart", size=40)
