@@ -113,6 +113,15 @@ class TestParsing(unittest.TestCase):
         self.assertEqual((job.job_id, job.url, job.posted), ("4100", "https://www.linkedin.com/jobs/view/4100", "2026-12-09"))
         self.assertEqual((info["size"], info["website"], info["poster_name"]), (42, "https://leadkart.com", "Asha Rao"))
 
+    def test_apify_drops_jobs_older_than_window(self):
+        old = {"id": "1", "title": "SDR", "companyName": "OldCo", "postedAt": "2020-01-01"}
+        new = {"id": "2", "title": "SDR", "companyName": "NewCo", "postedAt": date.today().isoformat()}
+        fake = {"POST": {"data": {"id": "r", "status": "SUCCEEDED", "defaultDatasetId": "d"}}}
+        with mock.patch("radar.sources.linkedin_apify._request",
+                        lambda m, path, tok, **kw: fake["POST"] if m == "POST" else [old, new]):
+            got = linkedin_apify.collect(["SDR"], "India", 30, "tok")
+        self.assertEqual([i["name"] for i, _ in got], ["NewCo"])
+
     def test_curious_coder_input(self):
         a = linkedin_apify.build_input("curious_coder/linkedin-jobs-scraper", ["SDR", "Inside Sales"], "India", 30, None)
         self.assertEqual(len(a["urls"]), 2)

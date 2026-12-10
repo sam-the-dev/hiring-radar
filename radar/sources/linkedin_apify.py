@@ -8,6 +8,12 @@ DEFAULT ACTOR: curious_coder/linkedin-jobs-scraper  (most used LinkedIn-jobs act
                     (f_TPR = "posted within N seconds", so 2592000 = 30 days)
     scrapeCompany   true -> company size, website, description (extra requests, slower)
     limitPerSource  cap per title (only for quick test runs; empty = everything LinkedIn returns, max ~1,000)
+  README notes we rely on:
+    - urls is an array of plain strings; when urls are given, the actor's own keyword/date fields are ignored,
+      so the date filter lives in the URL (f_TPR) and we double-check postedAt ourselves after the run.
+    - LinkedIn caps each search at ~1,000 jobs (the actor's splitByLocation option works around it; not used yet).
+    - Pay per event, "from $1.00 / 1,000 results"; scrapeCompany adds requests per job (slower).
+    - The sample output may be outdated, so run once and check the fields.
   Output fields we use:
     id, link, title, location, postedAt, descriptionText, industries
     companyName, companyLinkedinUrl, companyWebsite, companyEmployeesCount, companyDescription
@@ -25,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date, timedelta
 from urllib.parse import urlencode
 
 import requests
@@ -129,15 +136,22 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
         log.error("  Apify failed: %s", exc)
         return []
 
-    out, seen = [], set()
+    # The README says URL filters can be "auto-converted" after LinkedIn's AI-search change and that this
+    # isn't guaranteed to work 100%. So we don't trust the date filter blindly: drop anything older here too.
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    out, seen, too_old = [], set(), 0
     for item in items if isinstance(items, list) else []:
         mapped = to_job(item)
         if not mapped:
+            continue
+        if mapped[1].posted and mapped[1].posted < cutoff:
+            too_old += 1
             continue
         key = mapped[1].job_id or mapped[1].url
         if key in seen:
             continue
         seen.add(key)
         out.append(mapped)
-    log.info("  Apify returned %d unique jobs in %ds", len(out), waited)
+    log.info("  Apify returned %d unique jobs in %ds (%d dropped as older than %d days)",
+             len(out), waited, too_old, days)
     return out
