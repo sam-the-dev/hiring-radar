@@ -28,18 +28,21 @@ def parse_args():
     p = argparse.ArgumentParser(description="Stage 1: find hiring companies and decision makers.")
     p.add_argument("--config", default="config.yaml")
     p.add_argument("--days", type=int, help="Override posted_within_days from config.yaml")
-    p.add_argument("--max-companies", type=int, default=0, help="Stop after N NEW companies (0 = all)")
+    p.add_argument("--max-companies", type=int, default=0,
+                   help="Quick test: 1 LinkedIn page per title, no ATS, stop after N new companies (0 = full run)")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args()
 
 
-def gather(s, days: int) -> dict[str, Company]:
-    """Run every enabled source and merge jobs into one Company per key."""
+def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
+    """Run every enabled source and merge jobs into one Company per key.
+    quick=True (test runs): first LinkedIn page per title only, and skip the ATS source."""
     found: list[tuple[dict, object]] = []
     if s.sources.get("linkedin"):
-        log.info("LinkedIn public jobs: %d titles in %s, last %d day(s)", len(s.titles), s.location, days)
-        found += linkedin.collect(s.titles, s.location, days)
-    if s.sources.get("ats"):
+        log.info("LinkedIn public jobs: %d titles in %s, last %d day(s)%s", len(s.titles), s.location, days,
+                 " (quick: first page per title)" if quick else "")
+        found += linkedin.collect(s.titles, s.location, days, max_results=25 if quick else linkedin.LINKEDIN_CAP)
+    if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
         found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)
 
@@ -101,7 +104,7 @@ def main() -> int:
 
     # 1. Collect + dedupe against everything we've ever stored
     log.info("STEP 1/4  Collecting jobs")
-    companies = gather(s, days)
+    companies = gather(s, days, quick=bool(a.max_companies))
     seen = store.keys()
     new = [c for k, c in companies.items() if k not in seen]
     log.info("  %d companies hiring, %d already in your sheet, %d new", len(companies), len(companies) - len(new), len(new))

@@ -72,11 +72,11 @@ def parse_cards(html: str) -> list[dict]:
     return unique
 
 
-def search(title: str, location: str, days: int) -> list[dict]:
-    """Page through every result for one title. Stops when a page is empty or at LinkedIn's cap."""
+def search(title: str, location: str, days: int, max_results: int = LINKEDIN_CAP) -> list[dict]:
+    """Page through every result for one title. Stops at an empty page, LinkedIn's cap, or max_results."""
     results: list[dict] = []
     start = 0
-    while start < LINKEDIN_CAP:
+    while start < min(max_results, LINKEDIN_CAP):
         params = {"keywords": title, "location": location, "f_TPR": f"r{days * 86400}", "start": start}
         resp = polite_get(SEARCH_URL, params=params)
         if resp is None or resp.status_code != 200:
@@ -90,12 +90,14 @@ def search(title: str, location: str, days: int) -> list[dict]:
     return results
 
 
-def collect(titles: list[str], location: str, days: int) -> list[tuple[dict, Job]]:
-    """All titles -> list of (company_info, Job). Same job found by two titles is kept once."""
+def collect(titles: list[str], location: str, days: int,
+            max_results: int = LINKEDIN_CAP) -> list[tuple[dict, Job]]:
+    """All titles -> list of (company_info, Job). Same job found by two titles is kept once.
+    max_results caps each title's paging (used by quick test runs)."""
     seen_jobs: set[str] = set()
     out: list[tuple[dict, Job]] = []
     for title in titles:
-        for c in search(title, location, days):
+        for c in search(title, location, days, max_results):
             jid = c["job_id"] or c["url"]
             if jid in seen_jobs:
                 continue

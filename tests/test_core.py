@@ -181,7 +181,7 @@ class TestEndToEnd(unittest.TestCase):
             patches = [
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
                 mock.patch.object(enrich_cli, "open_store", lambda s: store),
-                mock.patch("radar.sources.linkedin.collect", lambda *a: list(jobs)),
+                mock.patch("radar.sources.linkedin.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.sources.linkedin.job_description", lambda jid: "B2B SaaS hiring SDRs"),
                 mock.patch("radar.qualify.ask_llm", lambda c, s: verdicts.get(c.name, {})),
                 mock.patch("radar.sources.ats.google", fake_google),
