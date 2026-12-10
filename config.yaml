@@ -1,0 +1,74 @@
+# Hiring Radar settings. Edit this file, not the code.
+
+location: India              # LinkedIn location text, e.g. "India", "Bengaluru", "United Kingdom"
+posted_within_days: 30       # first run: 30 to backfill. Daily runs: 1 or 2.
+
+# Which job-title families to search. Each family = lookalike titles that mean the same job.
+search_families: [SDR]
+
+title_families:
+  SDR:
+    - Sales Development Representative
+    - SDR
+    - Business Development Representative
+    - BDR
+    - Business Development Executive
+    - Inside Sales Executive
+    - Inside Sales Representative
+    - Lead Generation Executive
+    - Outbound Sales
+  ACCOUNT_EXECUTIVE:
+    - Account Executive
+    - Enterprise Account Executive
+    - Sales Executive
+  GTM_ENGINEER:
+    - GTM Engineer
+    - Go-To-Market Engineer
+    - Growth Engineer
+    - Revenue Operations
+    - Sales Operations
+  AI_AUTOMATION:
+    - AI Automation
+    - Automation Engineer
+    - Workflow Automation
+    - n8n
+
+sources:
+  linkedin: true             # LinkedIn public job search (no login). Main source.
+  ats: true                  # Lever / Greenhouse / Ashby via Google
+  yc: false                  # YC "hiring" list. Has no job titles, so off by default.
+
+# Companies to always skip (job aggregators, staffing firms posting for clients). Lowercase.
+exclude_companies:
+  - jobgether
+  - naukri
+  - indeed
+  - glassdoor
+  - turing
+  - crossover
+  - randstad
+  - adecco
+  - teamlease
+  - quess
+
+company_size: {min: 10, max: 500}
+
+# Who to contact. The tool picks the bracket by company size, then tries personas in order.
+# It saves the best match as Primary and the next different person as Backup.
+persona_brackets:
+  - {max_size: 50,    order: [founder, ceo, head_sales, head_growth]}
+  - {max_size: 200,   order: [head_sales, head_growth, revops, founder, ceo]}
+  - {max_size: 99999, order: [head_sales, revops, talent, hr]}
+default_bracket_when_size_unknown: 0     # index into persona_brackets (0 = small company list)
+
+persona_keywords:
+  founder:     ["founder", "co-founder", "cofounder"]
+  ceo:         ["ceo", "chief executive"]
+  head_sales:  ["head of sales", "vp sales", "vp of sales", "vice president sales", "sales director", "director of sales", "chief revenue", "cro"]
+  head_growth: ["head of growth", "growth lead", "vp growth", "head of marketing", "cmo"]
+  revops:      ["revenue operations", "revops", "sales operations", "gtm"]
+  talent:      ["talent acquisition", "head of talent", "recruiter"]
+  hr:          ["human resources", "hr head", "head of people", "people operations"]
+
+# Score = Intent (max 40) + Fit (max 40) + Reachability (max 20) = 0..100
+min_score: 50

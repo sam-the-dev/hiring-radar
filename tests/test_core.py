@@ -1,0 +1,221 @@
+"""Offline tests: no API keys or network needed.   Run:  python -m unittest -v
+
+Every outside call (LinkedIn, Google/Serper, Gemini, Hunter, DNS) is replaced with a fake that
+returns known data, so we test OUR logic: parsing, dedupe, scoring, persona waterfall, email waterfall.
+"""
+
+import csv
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest import mock
+
+from radar import contacts, emails, scoring
+from radar.models import Company, Job, company_key
+from radar.sources import ats, linkedin
+from radar.store import CsvStore
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read_rows(path):
+    with open(path, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def load_script(name):
+    """radar.py and enrich.py are scripts, not modules, so load them by path."""
+    spec = importlib.util.spec_from_file_location(f"{name}_cli", os.path.join(ROOT, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+CARDS_HTML = """
+<li><div class="base-card job-search-card" data-entity-urn="urn:li:jobPosting:4100000001">
+  <a class="base-card__full-link" href="https://in.linkedin.com/jobs/view/sdr-at-leadkart-4100000001?trk=x"></a>
+  <h3 class="base-search-card__title"> Sales Development Representative </h3>
+  <h4 class="base-search-card__subtitle"><a href="https://in.linkedin.com/company/leadkart?trk=y">LeadKart</a></h4>
+  <span class="job-search-card__location">Bengaluru, Karnataka, India</span>
+  <time class="job-search-card__listdate" datetime="2026-12-08">2 days ago</time>
+</div></li>
+<li><div class="base-card job-search-card" data-entity-urn="urn:li:jobPosting:4100000002">
+  <h3 class="base-search-card__title">BDR</h3>
+  <h4 class="base-search-card__subtitle"><a href="https://in.linkedin.com/company/finstack">FinStack Pvt Ltd</a></h4>
+  <span class="job-search-card__location">Pune, India</span>
+</div></li>
+"""
+
+CONFIG = {
+    "persona_brackets": [
+        {"max_size": 50, "order": ["founder", "ceo", "head_sales"]},
+        {"max_size": 99999, "order": ["head_sales", "talent"]},
+    ],
+    "default_bracket_when_size_unknown": 0,
+    "persona_keywords": {
+        "founder": ["founder", "co-founder"], "ceo": ["ceo"], "head_sales": ["head of sales"],
+        "talent": ["talent acquisition"],
+    },
+}
+
+
+def fake_google(query, key, num=20, country="in"):
+    if "linkedin.com/in" in query:
+        return [
+            {"link": "https://in.linkedin.com/in/asha", "title": "Asha Rao - Head of Sales - LeadKart | LinkedIn", "snippet": ""},
+            {"link": "https://in.linkedin.com/in/rohan", "title": "Rohan Mehta - Co-founder & CEO - LeadKart | LinkedIn", "snippet": ""},
+            {"link": "https://in.linkedin.com/in/x", "title": "Random Person - Engineer - OtherCo | LinkedIn", "snippet": ""},
+        ]
+    if "official website" in query:
+        return [{"link": "https://www.leadkart.com/about"}]
+    if query.startswith('"@'):
+        return [{"title": "Contact", "snippet": "write to priya.sharma@leadkart.com or sales@leadkart.com"}]
+    return []
+
+
+class TestParsing(unittest.TestCase):
+    def test_company_key_merges_variants(self):
+        self.assertEqual(company_key("FinStack Pvt Ltd"), company_key("Finstack"))
+        self.assertEqual(company_key("Lead-Kart Private Limited"), "leadkart")
+
+    def test_linkedin_cards(self):
+        cards = linkedin.parse_cards(CARDS_HTML)
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(cards[0]["company"], "LeadKart")
+        self.assertEqual(cards[0]["job_id"], "4100000001")
+        self.assertEqual(cards[0]["posted"], "2026-12-08")
+        self.assertEqual(cards[0]["company_url"], "https://in.linkedin.com/company/leadkart")
+
+    def test_ats_helpers(self):
+        self.assertEqual(ats.extract_slug("lever", "https://jobs.lever.co/leadkart/abc"), "leadkart")
+        self.assertTrue(ats.title_matches("SDR - Bangalore", ["SDR"]))
+        self.assertFalse(ats.title_matches("SDRAM Engineer", ["SDR"]))
+
+
+class TestLLMParsing(unittest.TestCase):
+    def test_strips_code_fences(self):
+        from radar import qualify
+        self.assertEqual(qualify._parse_json('```json\n{"is_b2b": true}\n```'), {"is_b2b": True})
+
+
+class TestPersonaWaterfall(unittest.TestCase):
+    def test_small_company_prefers_founder_then_sales_head(self):
+        c = Company(name="LeadKart", size=40)
+        with mock.patch("radar.contacts.google", fake_google):
+            contacts.find_contacts(c, CONFIG, "key")
+        self.assertEqual(c.primary.name, "Rohan Mehta")          # founder beats head of sales at <50
+        self.assertEqual(c.primary.persona, "founder")
+        self.assertEqual(c.backup.name, "Asha Rao")
+
+    def test_big_company_prefers_sales_head(self):
+        c = Company(name="LeadKart", size=400)
+        with mock.patch("radar.contacts.google", fake_google):
+            contacts.find_contacts(c, CONFIG, "key")
+        self.assertEqual(c.primary.name, "Asha Rao")
+
+
+class TestScoring(unittest.TestCase):
+    def test_hot_lead(self):
+        recent = (date.today() - timedelta(days=2)).isoformat()
+        c = Company(name="X", size=60, is_b2b=True, sales_led=True, linkedin_url="u",
+                    jobs=[Job("SDR", "India", "u", posted=recent)] * 3)
+        c.primary = contacts.Contact("A", "CEO", "l", "ceo")
+        self.assertEqual(scoring.intent_score(c), 35)            # 3 jobs (30) + fresh (5)
+        self.assertEqual(scoring.fit_score(c, 10, 500), 40)
+        self.assertEqual(scoring.reach_score(c), 16)
+
+    def test_unknowns_get_half_credit(self):
+        c = Company(name="Y", jobs=[Job("SDR", "India", "u")])
+        self.assertEqual(scoring.fit_score(c, 10, 500), 7 + 7 + 5)
+
+
+class TestEmailWaterfall(unittest.TestCase):
+    def settings(self, hunter=""):
+        return SimpleNamespace(hunter_key=hunter, apollo_key="", serper_key="key")
+
+    def test_learns_pattern_from_web(self):
+        with mock.patch("radar.emails.google", fake_google), mock.patch("radar.emails.has_mx", lambda d: True):
+            r = emails.find_email("Rohan Mehta", "leadkart.com", self.settings())
+        self.assertEqual(r.email, "rohan.mehta@leadkart.com")
+        self.assertEqual(r.confidence, "likely")
+
+    def test_verifier_picks_the_accepted_pattern(self):
+        verdicts = {"rohan.mehta@leadkart.com": "invalid", "rohan@leadkart.com": "valid"}
+        with mock.patch("radar.emails.google", fake_google), mock.patch("radar.emails.has_mx", lambda d: True), \
+                mock.patch("radar.emails.hunter_find", lambda *a: emails.EmailResult()), \
+                mock.patch("radar.emails.hunter_verify", lambda e, k: verdicts.get(e, "invalid")):
+            r = emails.find_email("Rohan Mehta", "leadkart.com", self.settings(hunter="k"))
+        self.assertEqual((r.email, r.confidence), ("rohan@leadkart.com", "verified"))
+
+    def test_no_mail_server_stops_early(self):
+        with mock.patch("radar.emails.has_mx", lambda d: False):
+            r = emails.find_email("Rohan Mehta", "deadco.com", self.settings())
+        self.assertEqual(r.email, "")
+
+
+class TestEndToEnd(unittest.TestCase):
+    """radar.py twice (2nd run must add nothing), then tick a row and run enrich.py."""
+
+    def test_two_runs_then_enrich(self):
+        jobs = [
+            ({"name": "LeadKart", "linkedin_url": "https://in.linkedin.com/company/leadkart"},
+             Job("SDR", "Bengaluru, India", "https://in.linkedin.com/jobs/view/1", posted=date.today().isoformat(), source="linkedin", job_id="1")),
+            ({"name": "LeadKart Pvt Ltd", "linkedin_url": ""},
+             Job("BDR", "Bengaluru, India", "https://in.linkedin.com/jobs/view/2", source="linkedin", job_id="2")),
+            ({"name": "Jobgether", "linkedin_url": ""}, Job("SDR", "India", "u3", source="linkedin")),
+            ({"name": "TalentBridge Staffing", "linkedin_url": ""}, Job("SDR", "India", "u4", source="linkedin", job_id="4")),
+        ]
+        verdicts = {
+            "LeadKart": {"is_b2b": True, "sales_led": True, "is_staffing": False, "est_employees": 40,
+                         "what_they_do": "WhatsApp marketing SaaS", "fit_reason": "Building SDR team"},
+            "TalentBridge Staffing": {"is_staffing": True},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CsvStore(os.path.join(tmp, "leads.csv"))
+            radar_cli = load_script("radar")
+            enrich_cli = load_script("enrich")
+            patches = [
+                mock.patch.object(radar_cli, "open_store", lambda s: store),
+                mock.patch.object(enrich_cli, "open_store", lambda s: store),
+                mock.patch("radar.sources.linkedin.collect", lambda *a: list(jobs)),
+                mock.patch("radar.sources.linkedin.job_description", lambda jid: "B2B SaaS hiring SDRs"),
+                mock.patch("radar.qualify.ask_llm", lambda c, s: verdicts.get(c.name, {})),
+                mock.patch("radar.sources.ats.google", fake_google),
+                mock.patch("radar.qualify.google", fake_google),
+                mock.patch("radar.contacts.google", fake_google),
+                mock.patch("radar.emails.google", fake_google),
+                mock.patch("radar.emails.has_mx", lambda d: True),
+                mock.patch.dict(os.environ, {"SERPER_API_KEY": "k", "GROQ_API_KEY": "k"}),
+                mock.patch.object(sys, "argv", ["radar.py", "--config", os.path.join(ROOT, "config.yaml")]),
+            ]
+            for p in patches:
+                p.start()
+            try:
+                self.assertEqual(radar_cli.main(), 0)
+                rows = read_rows(store.path)
+                self.assertEqual([r["Company"] for r in rows], ["LeadKart"])        # merged, staffing + aggregator gone
+                self.assertEqual(rows[0]["Signal"], "Hiring 2: BDR, SDR")
+                self.assertEqual(rows[0]["Primary name"], "Rohan Mehta")
+                self.assertEqual(rows[0]["Email"], "")                                # stage 1 never fills email
+
+                self.assertEqual(radar_cli.main(), 0)                                 # day 2
+                self.assertEqual(len(read_rows(store.path)), 1)
+
+                rows[0]["Find email"] = "TRUE"                                        # user ticks the box
+                store._write(rows)
+                sys.argv = ["enrich.py", "--config", os.path.join(ROOT, "config.yaml")]
+                self.assertEqual(enrich_cli.main(), 0)
+                row = read_rows(store.path)[0]
+                self.assertEqual(row["Email"], "rohan.mehta@leadkart.com")
+                self.assertEqual(row["Find email"], "FALSE")
+                self.assertEqual(row["Website"], "https://www.leadkart.com")
+            finally:
+                mock.patch.stopall()
+
+
+if __name__ == "__main__":
+    unittest.main()

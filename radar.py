@@ -1,0 +1,153 @@
+"""STAGE 1: find every company hiring for your titles, qualify them, find decision makers.
+
+    python radar.py                 # uses config.yaml
+    python radar.py --days 1        # daily run: only jobs posted in the last 24h
+    python radar.py --max-companies 20   # cap for a cheap test run (0 = no cap)
+
+Emails are NOT looked up here. Tick "Find email" on rows you want, then run enrich.py.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+from datetime import date
+
+from radar import config, contacts, qualify, scoring
+from radar.models import Company, company_key
+from radar.search import CALLS
+from radar.sources import ats, linkedin, yc
+from radar.store import open_store
+
+log = logging.getLogger("radar")
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="Stage 1: find hiring companies and decision makers.")
+    p.add_argument("--config", default="config.yaml")
+    p.add_argument("--days", type=int, help="Override posted_within_days from config.yaml")
+    p.add_argument("--max-companies", type=int, default=0, help="Stop after N NEW companies (0 = all)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p.parse_args()
+
+
+def gather(s, days: int) -> dict[str, Company]:
+    """Run every enabled source and merge jobs into one Company per key."""
+    found: list[tuple[dict, object]] = []
+    if s.sources.get("linkedin"):
+        log.info("LinkedIn public jobs: %d titles in %s, last %d day(s)", len(s.titles), s.location, days)
+        found += linkedin.collect(s.titles, s.location, days)
+    if s.sources.get("ats"):
+        log.info("Lever / Greenhouse / Ashby")
+        found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)
+
+    companies: dict[str, Company] = {}
+    for info, job in found:
+        c = companies.setdefault(company_key(info["name"]), Company(name=info["name"]))
+        c.jobs.append(job)
+        c.linkedin_url = c.linkedin_url or info.get("linkedin_url", "")
+    if s.sources.get("yc"):
+        for c in yc.collect(s.location, s.size_min, s.size_max):
+            companies.setdefault(c.key, c)
+
+    return {k: c for k, c in companies.items()
+            if k and not any(x in c.name.lower() for x in s.exclude_companies)}
+
+
+def describe(c: Company, s) -> None:
+    """Get text for the LLM: newest LinkedIn job description, else the homepage."""
+    li_jobs = sorted((j for j in c.jobs if j.job_id), key=lambda j: j.posted, reverse=True)
+    if li_jobs:
+        c.description = linkedin.job_description(li_jobs[0].job_id)
+    if not c.description:
+        c.website = c.website or qualify.find_website(c.name, s.serper_key)
+        c.description = qualify.homepage_text(c.website)
+
+
+def opener(c: Company) -> str:
+    """Plain template first line. No AI, no em-dashes."""
+    n = len(c.jobs)
+    if not n:
+        return f"Saw {c.name} is hiring right now..."
+    return f"Saw {c.name} is hiring {n} {'person' if n == 1 else 'people'} for {c.jobs[0].title}..."
+
+
+def to_row(c: Company) -> dict:
+    p, b = c.primary, c.backup
+    return {
+        "Key": c.key, "First seen": date.today().isoformat(), "Score": c.score, "Intent": c.intent,
+        "Fit": c.fit, "Reach": c.reach, "Company": c.name, "Company LinkedIn": c.linkedin_url,
+        "Website": c.website, "Size": c.size or "", "What they do": c.what_they_do, "Signal": c.signal,
+        "Newest post": c.newest_post, "Job links": "\n".join(j.url for j in c.jobs[:3]),
+        "Why they fit": c.fit_reason,
+        "Primary name": p.name if p else "", "Primary title": p.title if p else "",
+        "Primary LinkedIn": p.linkedin if p else "",
+        "Backup name": b.name if b else "", "Backup title": b.title if b else "",
+        "Backup LinkedIn": b.linkedin if b else "",
+        "Opener": opener(c), "Find email": "FALSE", "Status": "New",
+    }
+
+
+def main() -> int:
+    a = parse_args()
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+    s = config.load(a.config)
+    days = a.days or s.posted_within_days
+    started = time.time()
+    store = open_store(s)
+
+    # 1. Collect + dedupe against everything we've ever stored
+    log.info("STEP 1/4  Collecting jobs")
+    companies = gather(s, days)
+    seen = store.keys()
+    new = [c for k, c in companies.items() if k not in seen]
+    log.info("  %d companies hiring, %d already in your sheet, %d new", len(companies), len(companies) - len(new), len(new))
+    if a.max_companies:
+        new = new[:a.max_companies]
+
+    # 2. Qualify (LLM) + intent/fit scores
+    log.info("STEP 2/4  Qualifying %d new companies", len(new))
+    keep, skipped = [], []
+    for c in new:
+        describe(c, s)
+        qualify.apply_verdict(c, qualify.ask_llm(c, s))
+        c.intent = scoring.intent_score(c)
+        c.fit = scoring.fit_score(c, s.size_min, s.size_max)
+        if c.is_staffing:
+            skipped.append((c, "staffing / posting for a client"))
+        elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with perfect reach
+            skipped.append((c, "low intent + fit"))
+        else:
+            keep.append(c)
+        log.info("  %-30s intent %2d  fit %2d  %s", c.name[:30], c.intent, c.fit, c.what_they_do[:50])
+
+    # 3. Decision makers (persona waterfall), only for companies still in the running
+    log.info("STEP 3/4  Finding decision makers for %d companies", len(keep))
+    leads = []
+    for c in keep:
+        contacts.find_contacts(c, s.raw, s.serper_key)
+        c.reach = scoring.reach_score(c)
+        if c.score >= s.min_score:
+            leads.append(c)
+        else:
+            skipped.append((c, "low score"))
+        log.info("  %-30s %3d/100  %s", c.name[:30], c.score,
+                 f"{c.primary.name} ({c.primary.title})" if c.primary else "no contact found")
+
+    # 4. Save (new rows only). Skipped companies are remembered so we never pay to re-check them.
+    log.info("STEP 4/4  Saving")
+    leads.sort(key=lambda c: -c.score)
+    store.append([to_row(c) for c in leads])
+    store.skip([{"Key": c.key, "Date": date.today().isoformat(), "Company": c.name, "Score": c.score,
+                 "Reason": why} for c, why in skipped])
+
+    log.info("Done in %.0fs. %d new leads, %d skipped. Serper credits used: %d",
+             time.time() - started, len(leads), len(skipped), CALLS["count"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
