@@ -103,6 +103,24 @@ class TestParsing(unittest.TestCase):
         self.assertEqual((info["name"], info["description"], job.job_id), ("LeadKart", "We sell to SMBs", "9"))
         self.assertIsNone(linkedin_apify.to_job({"title": "SDR"}))
 
+    def test_curious_coder_row(self):
+        row = {"id": "4100", "link": "https://www.linkedin.com/jobs/view/4100?refId=x", "title": "SDR",
+               "companyName": "LeadKart", "companyLinkedinUrl": "https://www.linkedin.com/company/leadkart/",
+               "location": "Pune", "postedAt": "2026-12-09", "descriptionText": "B2B SaaS",
+               "companyWebsite": "https://leadkart.com", "companyEmployeesCount": 42,
+               "jobPosterName": "Asha Rao", "jobPosterTitle": "Head of Sales", "jobPosterProfileUrl": "https://in.linkedin.com/in/asha"}
+        info, job = linkedin_apify.to_job(row)
+        self.assertEqual((job.job_id, job.url, job.posted), ("4100", "https://www.linkedin.com/jobs/view/4100", "2026-12-09"))
+        self.assertEqual((info["size"], info["website"], info["poster_name"]), (42, "https://leadkart.com", "Asha Rao"))
+
+    def test_curious_coder_input(self):
+        a = linkedin_apify.build_input("curious_coder/linkedin-jobs-scraper", ["SDR", "Inside Sales"], "India", 30, None)
+        self.assertEqual(len(a["urls"]), 2)
+        self.assertIn("keywords=Inside+Sales", a["urls"][1])
+        self.assertIn("f_TPR=r2592000", a["urls"][0])
+        self.assertNotIn("limitPerSource", a)
+        self.assertEqual(linkedin_apify.build_input("curious_coder/x", ["SDR"], "India", 1, 25)["limitPerSource"], 25)
+
     def test_apify_input_per_actor(self):
         a = linkedin_apify.build_input("leadharbor/linkedin-jobs-scraper", ["SDR"], "India", 30, 25, False)
         self.assertEqual((a["datePosted"], a["maxJobsPerKeyword"]), ("month", 25))
@@ -181,7 +199,8 @@ class TestEndToEnd(unittest.TestCase):
 
     def test_two_runs_then_enrich(self):
         jobs = [
-            ({"name": "LeadKart", "linkedin_url": "https://in.linkedin.com/company/leadkart"},
+            ({"name": "LeadKart", "linkedin_url": "https://in.linkedin.com/company/leadkart",
+              "poster_name": "Asha Rao", "poster_title": "Head of Sales", "poster_url": "https://in.linkedin.com/in/asha"},
              Job("SDR", "Bengaluru, India", "https://in.linkedin.com/jobs/view/1", posted=date.today().isoformat(), source="linkedin", job_id="1")),
             ({"name": "LeadKart Pvt Ltd", "linkedin_url": ""},
              Job("BDR", "Bengaluru, India", "https://in.linkedin.com/jobs/view/2", source="linkedin", job_id="2")),
@@ -220,6 +239,7 @@ class TestEndToEnd(unittest.TestCase):
                 self.assertEqual([r["Company"] for r in rows], ["LeadKart"])        # merged, staffing + aggregator gone
                 self.assertEqual(rows[0]["Signal"], "Hiring 2: BDR, SDR")
                 self.assertEqual(rows[0]["Primary name"], "Rohan Mehta")
+                self.assertEqual(rows[0]["Job poster name"], "Asha Rao")
                 self.assertEqual(rows[0]["Email"], "")                                # stage 1 never fills email
 
                 self.assertEqual(radar_cli.main(), 0)                                 # day 2

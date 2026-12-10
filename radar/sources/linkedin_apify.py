@@ -1,21 +1,31 @@
-"""LinkedIn jobs through an Apify actor: same public data as linkedin.py, but Apify runs it
-in parallel on its own proxies, so a big search takes minutes instead of an hour.
+"""LinkedIn jobs through an Apify actor: Apify scrapes LinkedIn's public job pages in parallel on its
+own proxies, so a big search takes minutes instead of an hour. No LinkedIn login.
 
-How the Apify API is used (docs: https://docs.apify.com/api/v2):
-  1. POST /v2/acts/<actor>/runs            start the actor with our input (titles, location, date filter)
-  2. GET  /v2/actor-runs/<run id>          poll every 10s until status is SUCCEEDED (or failed)
-  3. GET  /v2/datasets/<dataset id>/items  download the results as JSON
+DEFAULT ACTOR: curious_coder/linkedin-jobs-scraper  (most used LinkedIn-jobs actor on Apify)
+  Input we send:
+    urls            one LinkedIn job-search URL per title, e.g.
+                    https://www.linkedin.com/jobs/search/?keywords=SDR&location=India&f_TPR=r2592000
+                    (f_TPR = "posted within N seconds", so 2592000 = 30 days)
+    scrapeCompany   true -> company size, website, description (extra requests, slower)
+    limitPerSource  cap per title (only for quick test runs; empty = everything LinkedIn returns, max ~1,000)
+  Output fields we use:
+    id, link, title, location, postedAt, descriptionText, industries
+    companyName, companyLinkedinUrl, companyWebsite, companyEmployeesCount, companyDescription
+    jobPosterName, jobPosterTitle, jobPosterProfileUrl   (the person who posted the job, when shown)
+  Price: from $1 per 1,000 jobs (check the actor's Pricing tab before big runs).
 
-Works with two public actors (pick in config.yaml -> apify_actor):
-  leadharbor/linkedin-jobs-scraper  (default)  ~$1 per 1,000 jobs, +$1/1,000 if details are fetched
-  fetch_cat/linkedin-jobs-scraper              from ~$0.25 per 1,000 jobs
-Check the actor's Pricing tab on apify.com before big runs; prices change.
+Also understood (field names are mapped automatically): leadharbor/linkedin-jobs-scraper,
+fetch_cat/linkedin-jobs-scraper.
+
+API flow (https://docs.apify.com/api/v2):
+  POST /v2/acts/<actor>/runs  ->  poll GET /v2/actor-runs/<id> every 10s  ->  GET /v2/datasets/<id>/items
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlencode
 
 import requests
 
@@ -26,36 +36,65 @@ log = logging.getLogger(__name__)
 
 API = "https://api.apify.com/v2"
 POLL_SECONDS = 10
-MAX_WAIT_SECONDS = 30 * 60
+MAX_WAIT_SECONDS = 40 * 60
+DEFAULT_ACTOR = "curious_coder/linkedin-jobs-scraper"
 
 
-def build_input(actor: str, titles: list[str], location: str, days: int, per_title: int, details: bool) -> dict:
-    """Each actor names its fields differently; translate our settings into the actor's input."""
+def search_url(title: str, location: str, days: int) -> str:
+    q = {"keywords": title, "location": location, "f_TPR": f"r{days * 86400}"}
+    return "https://www.linkedin.com/jobs/search/?" + urlencode(q)
+
+
+def build_input(actor: str, titles: list[str], location: str, days: int, per_title: int | None,
+                details: bool = True) -> dict:
+    """Translate our settings into each actor's own input names. per_title=None means 'everything'."""
+    if "curious_coder" in actor:
+        body = {"urls": [search_url(t, location, days) for t in titles], "scrapeCompany": details}
+        if per_title:
+            body["limitPerSource"] = per_title
+        return body
     if "fetch_cat" in actor:
         posted = "past24h" if days <= 1 else "pastWeek" if days <= 7 else "pastMonth" if days <= 31 else "any"
         return {"keywords": titles, "location": location, "datePosted": posted,
-                "maxItems": per_title * len(titles), "includeDetails": details}
-    posted = "day" if days <= 1 else "week" if days <= 7 else "month" if days <= 31 else "any"
+                "maxItems": (per_title or 1000) * len(titles), "includeDetails": details}
+    posted = "day" if days <= 1 else "week" if days <= 7 else "month" if days <= 31 else "any"   # leadharbor
     return {"keywords": titles, "location": location, "datePosted": posted,
-            "maxJobsPerKeyword": min(per_title, 1000), "fetchDetails": details}
+            "maxJobsPerKeyword": min(per_title or 1000, 1000), "fetchDetails": details}
+
+
+def _first(item: dict, *names):
+    for n in names:
+        v = item.get(n)
+        if v not in (None, "", []):
+            return v
+    return None
 
 
 def to_job(item: dict) -> tuple[dict, Job] | None:
-    """Map one result row (either actor's field names) to our (company_info, Job)."""
-    company = item.get("companyName") or item.get("company") or ""
-    title = item.get("title") or ""
+    """Map one result row (any supported actor) to (company_info, Job)."""
+    company = _first(item, "companyName", "company") or ""
+    title = _first(item, "title") or ""
     if not company or not title:
         return None
+    size = _first(item, "companyEmployeesCount", "companyEmployeeCount")
     job = Job(
         title=title,
-        location=item.get("location") or "",
-        url=(item.get("url") or item.get("jobUrl") or "").split("?")[0],
-        posted=str(item.get("postedAt") or "")[:10],
+        location=_first(item, "location") or "",
+        url=str(_first(item, "link", "url", "jobUrl") or "").split("?")[0],
+        posted=str(_first(item, "postedAt") or "")[:10],
         source="linkedin",
-        job_id=str(item.get("jobId") or ""),
+        job_id=str(_first(item, "id", "jobId") or ""),
     )
-    info = {"name": company, "linkedin_url": (item.get("companyUrl") or "").split("?")[0],
-            "description": item.get("description") or ""}
+    info = {
+        "name": company,
+        "linkedin_url": str(_first(item, "companyLinkedinUrl", "companyUrl") or "").split("?")[0],
+        "description": _first(item, "descriptionText", "description") or "",
+        "website": _first(item, "companyWebsite") or "",
+        "size": int(size) if isinstance(size, (int, float)) or str(size or "").isdigit() else None,
+        "poster_name": _first(item, "jobPosterName", "posterFullName") or "",
+        "poster_title": _first(item, "jobPosterTitle", "posterHeadline") or "",
+        "poster_url": str(_first(item, "jobPosterProfileUrl", "posterProfileUrl") or "").split("?")[0],
+    }
     return info, job
 
 
@@ -66,20 +105,22 @@ def _request(method: str, path: str, token: str, **kwargs):
     return resp.json()
 
 
-def collect(titles: list[str], location: str, days: int, token: str, actor: str,
-            per_title: int = 1000, details: bool = False) -> list[tuple[dict, Job]]:
+def collect(titles: list[str], location: str, days: int, token: str, actor: str = DEFAULT_ACTOR,
+            per_title: int | None = None, details: bool = True) -> list[tuple[dict, Job]]:
     if not token:
         raise SystemExit("APIFY_TOKEN is missing in .env (needed because linkedin_mode is 'apify').")
-    actor_path = actor.replace("/", "~")
     payload = build_input(actor, titles, location, days, per_title, details)
+    waited = 0
     try:
-        run = _request("POST", f"/acts/{actor_path}/runs", token, json=payload)["data"]
-        log.info("  Apify run started (%s), %d titles, up to %d jobs each", actor, len(titles), per_title)
-        waited = 0
+        run = _request("POST", f"/acts/{actor.replace('/', '~')}/runs", token, json=payload)["data"]
+        log.info("  Apify run started: %s, %d titles%s", actor, len(titles),
+                 f", up to {per_title} jobs each" if per_title else "")
         while run["status"] in ("READY", "RUNNING") and waited < MAX_WAIT_SECONDS:
             time.sleep(POLL_SECONDS)
             waited += POLL_SECONDS
             run = _request("GET", f"/actor-runs/{run['id']}", token)["data"]
+            if waited % 60 == 0:
+                log.info("  ...still running (%d min)", waited // 60)
         if run["status"] != "SUCCEEDED":
             log.warning("  Apify run ended with status %s. Using whatever rows it saved.", run["status"])
         items = _request("GET", f"/datasets/{run['defaultDatasetId']}/items", token,

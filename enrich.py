@@ -5,7 +5,7 @@
 For each ticked row with an empty Email:
   1. find the company website/domain if missing (1 Google search)
   2. run the email waterfall for the Primary contact (see radar/emails.py)
-  3. if nothing found, try the Backup contact
+  3. if nothing found, try the Backup contact, then the Job poster
   4. write Email, Email for, Email source, Email confidence, and untick the box
 """
 
@@ -40,7 +40,7 @@ def main() -> int:
         domain = website.split("//")[-1].split("/")[0].lower().removeprefix("www.") if website else ""
 
         result, who = emails.EmailResult(), ""
-        for label in ("Primary", "Backup"):
+        for label in ("Primary", "Backup", "Job poster"):
             name = row.get(f"{label} name", "")
             if not name:
                 continue

@@ -32,4 +32,5 @@ def fit_score(c: Company, size_min: int, size_max: int) -> int:
 
 
 def reach_score(c: Company) -> int:
-    return (12 if c.primary else 0) + (4 if c.backup else 0) + (4 if c.linkedin_url else 0)
+    """Primary 12, backup 4, and 4 more if we know the job poster or at least the company page."""
+    return (12 if c.primary else 0) + (4 if c.backup else 0) + (4 if (c.poster or c.linkedin_url) else 0)

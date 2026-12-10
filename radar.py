@@ -16,7 +16,7 @@ import time
 from datetime import date
 
 from radar import config, contacts, qualify, scoring
-from radar.models import Company, company_key
+from radar.models import Company, Contact, company_key
 from radar.search import CALLS
 from radar.sources import ats, linkedin, linkedin_apify, yc
 from radar.store import open_store
@@ -40,16 +40,16 @@ def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
     found: list[tuple[dict, object]] = []
     if s.sources.get("linkedin"):
         mode = s.raw.get("linkedin_mode", "apify")
-        per_title = 25 if quick else linkedin.LINKEDIN_CAP
         log.info("LinkedIn jobs via %s: %d titles in %s, last %d day(s)%s", mode, len(s.titles), s.location,
                  days, " (quick: 25 per title)" if quick else "")
         if mode == "apify":
             found += linkedin_apify.collect(s.titles, s.location, days, s.apify_token,
-                                            s.raw.get("apify_actor", "leadharbor/linkedin-jobs-scraper"),
-                                            per_title=per_title,
-                                            details=bool(s.raw.get("apify_fetch_details", False)))
+                                            s.raw.get("apify_actor", linkedin_apify.DEFAULT_ACTOR),
+                                            per_title=25 if quick else None,
+                                            details=bool(s.raw.get("apify_company_details", True)))
         else:
-            found += linkedin.collect(s.titles, s.location, days, max_results=per_title)
+            found += linkedin.collect(s.titles, s.location, days,
+                                      max_results=25 if quick else linkedin.LINKEDIN_CAP)
     if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
         found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)
@@ -60,6 +60,11 @@ def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
         c.jobs.append(job)
         c.linkedin_url = c.linkedin_url or info.get("linkedin_url", "")
         c.description = c.description or info.get("description", "")
+        c.website = c.website or info.get("website", "")
+        c.size = c.size if c.size is not None else info.get("size")
+        if not c.poster and info.get("poster_name"):
+            c.poster = Contact(name=info["poster_name"], title=info.get("poster_title", ""),
+                               linkedin=info.get("poster_url", ""), persona="job poster")
     if s.sources.get("yc"):
         for c in yc.collect(s.location, s.size_min, s.size_max):
             companies.setdefault(c.key, c)
@@ -98,6 +103,8 @@ def to_row(c: Company) -> dict:
         "Primary LinkedIn": p.linkedin if p else "",
         "Backup name": b.name if b else "", "Backup title": b.title if b else "",
         "Backup LinkedIn": b.linkedin if b else "",
+        "Job poster name": c.poster.name if c.poster else "", "Job poster title": c.poster.title if c.poster else "",
+        "Job poster LinkedIn": c.poster.linkedin if c.poster else "",
         "Opener": opener(c), "Find email": "FALSE", "Status": "New",
     }
 

@@ -21,6 +21,7 @@ COLUMNS = [
     "Key", "First seen", "Score", "Intent", "Fit", "Reach", "Company", "Company LinkedIn", "Website",
     "Size", "What they do", "Signal", "Newest post", "Job links", "Why they fit",
     "Primary name", "Primary title", "Primary LinkedIn", "Backup name", "Backup title", "Backup LinkedIn",
+    "Job poster name", "Job poster title", "Job poster LinkedIn",
     "Opener", "Find email", "Email", "Email for", "Email source", "Email confidence", "Status",
 ]
 SKIPPED_COLUMNS = ["Key", "Date", "Company", "Score", "Reason"]   # low-score / staffing companies

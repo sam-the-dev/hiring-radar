@@ -21,7 +21,7 @@ STAGE 2  python enrich.py           (when you want emails)
 | `config.yaml` | What to search: location, title families, sources, personas, min score. **Edit this, not the code.** |
 | `radar.py` | Stage 1 runner |
 | `enrich.py` | Stage 2 runner |
-| `radar/sources/linkedin_apify.py` | LinkedIn jobs via an Apify actor (default, fast, ~$1 per 1,000 jobs) |
+| `radar/sources/linkedin_apify.py` | LinkedIn jobs via the Apify actor `curious_coder/linkedin-jobs-scraper` (default, fast, ~$1 per 1,000 jobs). Also brings company size, website and the job poster |
 | `radar/sources/linkedin.py` | LinkedIn's public job search called directly (free, slow fallback: `linkedin_mode: guest`) |
 | `radar/sources/ats.py` | Lever / Greenhouse / Ashby public job APIs, discovered via Google |
 | `radar/sources/yc.py` | YC companies marked hiring (off by default) |

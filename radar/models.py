@@ -58,6 +58,7 @@ class Company:
     # Filled by contacts.py
     primary: Contact | None = None
     backup: Contact | None = None
+    poster: Contact | None = None     # who posted the job on LinkedIn (often the hiring manager or a recruiter)
 
     @property
     def key(self) -> str:
