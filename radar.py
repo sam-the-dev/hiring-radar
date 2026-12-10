@@ -96,7 +96,8 @@ def to_row(c: Company) -> dict:
     return {
         "Key": c.key, "First seen": date.today().isoformat(), "Score": c.score, "Intent": c.intent,
         "Fit": c.fit, "Reach": c.reach, "Company": c.name, "Company LinkedIn": c.linkedin_url,
-        "Website": c.website, "Size": c.size or "", "What they do": c.what_they_do, "Signal": c.signal,
+        "Website": c.website, "Size": c.size or "", "What they do": c.what_they_do,
+        "Sells to": c.sells_to, "Where I can help": c.where_we_help, "Signal": c.signal,
         "Newest post": c.newest_post, "Job links": "\n".join(j.url for j in c.jobs[:3]),
         "Why they fit": c.fit_reason,
         "Primary name": p.name if p else "", "Primary title": p.title if p else "",

@@ -224,7 +224,8 @@ class TestEndToEnd(unittest.TestCase):
         ]
         verdicts = {
             "LeadKart": {"is_b2b": True, "sales_led": True, "is_staffing": False, "est_employees": 40,
-                         "what_they_do": "WhatsApp marketing SaaS", "fit_reason": "Building SDR team"},
+                         "what_they_do": "WhatsApp marketing SaaS", "fit_reason": "Building SDR team",
+                         "sells_to": "D2C brands in India", "where_we_help": "Feed new SDRs signal-based lead lists"},
             "TalentBridge Staffing": {"is_staffing": True},
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -255,6 +256,8 @@ class TestEndToEnd(unittest.TestCase):
                 self.assertEqual(rows[0]["Signal"], "Hiring 2: BDR, SDR")
                 self.assertEqual(rows[0]["Primary name"], "Rohan Mehta")
                 self.assertEqual(rows[0]["Job poster name"], "Asha Rao")
+                self.assertEqual(rows[0]["Where I can help"], "Feed new SDRs signal-based lead lists")
+                self.assertEqual(rows[0]["Sells to"], "D2C brands in India")
                 self.assertEqual(rows[0]["Email"], "")                                # stage 1 never fills email
 
                 self.assertEqual(radar_cli.main(), 0)                                 # day 2

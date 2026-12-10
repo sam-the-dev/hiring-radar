@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 COLUMNS = [
     "Key", "First seen", "Score", "Intent", "Fit", "Reach", "Company", "Company LinkedIn", "Website",
-    "Size", "What they do", "Signal", "Newest post", "Job links", "Why they fit",
+    "Size", "What they do", "Sells to", "Where I can help", "Signal", "Newest post", "Job links", "Why they fit",
     "Primary name", "Primary title", "Primary LinkedIn", "Backup name", "Backup title", "Backup LinkedIn",
     "Job poster name", "Job poster title", "Job poster LinkedIn",
     "Opener", "Find email", "Email", "Email for", "Email source", "Email confidence", "Status",
@@ -50,16 +50,6 @@ class CsvStore:
             w = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
-
-    def _write_after_last(self, ws, values: list[list], input_option: str) -> None:
-        """Write rows right under the last filled row of column A.
-        We don't use Google's 'append': the tick-box column counts as 'filled' down to row 5000,
-        so 'append' would put new leads at the very bottom of the sheet."""
-        start = len(_retry(ws.col_values, 1)) + 1
-        end = start + len(values) - 1
-        if end > ws.row_count:
-            _retry(ws.add_rows, end - ws.row_count + 500)
-        _retry(ws.update, values, f"A{start}", value_input_option=input_option)
 
     def keys(self) -> set[str]:
         skipped = set()

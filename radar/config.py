@@ -71,6 +71,10 @@ class Settings:
         return [c.lower() for c in self.raw.get("exclude_companies", [])]
 
     @property
+    def my_offer(self) -> str:
+        return " ".join(str(self.raw.get("my_offer", "")).split())
+
+    @property
     def size_min(self) -> int:
         return int(self.raw.get("company_size", {}).get("min", 10))
 

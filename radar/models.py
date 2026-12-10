@@ -48,6 +48,8 @@ class Company:
     sales_led: bool | None = None
     is_staffing: bool | None = None   # recruiters posting for clients get dropped
     what_they_do: str = ""
+    sells_to: str = ""            # who their customers are
+    where_we_help: str = ""       # where my automation fits into their sales process
     fit_reason: str = ""
 
     # Filled by scoring.py

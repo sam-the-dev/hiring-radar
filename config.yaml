@@ -79,3 +79,11 @@ persona_keywords:
 
 # Score = Intent (max 40) + Fit (max 40) + Reachability (max 20) = 0..100
 min_score: 50
+
+# What YOU offer. The AI uses this to write the "Where I can help" column for each company.
+# Change it any time (e.g. for AcquireFlow later) and new rows will use the new text.
+my_offer: >
+  I'm a GTM engineer. I build Python and n8n automations for sales teams:
+  finding companies that show buying signals (hiring, funding, growth), enriching them
+  with decision makers and verified emails, scoring them, and feeding clean lead lists
+  and personalised first lines to SDRs so they spend time selling, not researching.

@@ -75,13 +75,18 @@ def homepage_text(url: str, max_chars: int = 3500) -> str:
 
 PROMPT = """You qualify companies for B2B outbound. Answer ONLY with JSON:
 {{"is_b2b": true/false, "sales_led": true/false, "is_staffing": true/false,
-  "est_employees": <integer or null>, "what_they_do": "<max 15 words>",
-  "fit_reason": "<max 20 words: why they'd need outbound / pipeline help>"}}
+  "est_employees": <integer or null>,
+  "what_they_do": "<max 15 words: what they sell>",
+  "sells_to": "<max 12 words: who buys it, e.g. 'HR heads at mid-size US companies'>",
+  "fit_reason": "<max 20 words: why they'd need outbound / pipeline help>",
+  "where_we_help": "<max 40 words: the specific spot in THEIR sales process where my offer helps, tied to the roles they're hiring. Concrete, plain English, no buzzwords.>"}}
 
 is_b2b: mainly sells to businesses.
 sales_led: sells through a sales team (demos, SDRs, account executives), not only self-serve or consumer.
 is_staffing: a recruitment/staffing/outsourcing firm posting this job FOR a client (not hiring for itself).
 est_employees: only if the text gives a clue, else null.
+
+My offer: {offer}
 
 Company: {name}
 Roles they're hiring: {signal}
@@ -130,7 +135,8 @@ def ask_llm(company: Company, settings) -> dict:
     provider, key, model = settings.llm_provider, settings.llm_key, settings.llm_model
     if _LLM_DISABLED["reason"] or not key or not company.description or provider not in PROVIDERS:
         return {}
-    prompt = PROMPT.format(name=company.name, signal=company.signal, text=company.description)
+    prompt = PROMPT.format(name=company.name, signal=company.signal, text=company.description,
+                           offer=getattr(settings, "my_offer", "") or "B2B outbound and sales automation")
     try:
         if provider == "gemini":
             return _gemini(prompt, key, model)
@@ -155,5 +161,7 @@ def apply_verdict(company: Company, v: dict) -> None:
     company.is_staffing = v.get("is_staffing")
     company.what_they_do = v.get("what_they_do") or company.what_they_do
     company.fit_reason = v.get("fit_reason") or ""
+    company.sells_to = v.get("sells_to") or ""
+    company.where_we_help = v.get("where_we_help") or ""
     if company.size is None and isinstance(v.get("est_employees"), int):
         company.size = v["est_employees"]
