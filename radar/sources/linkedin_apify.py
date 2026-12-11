@@ -55,11 +55,14 @@ def search_url(title: str, location: str, days: int) -> str:
     return "https://www.linkedin.com/jobs/search/?" + urlencode(q)
 
 
-def build_input(actor: str, titles: list[str], location: str, days: int, per_title: int | None,
+def build_input(actor: str, titles: list[str], location, days: int, per_title: int | None,
                 details: bool = True) -> dict:
-    """Translate our settings into each actor's own input names. per_title=None means 'everything'."""
+    """Translate our settings into each actor's own input names. per_title=None means 'everything'.
+    location can be one place or a list (curious_coder: one search link per title x place)."""
+    places = [location] if isinstance(location, str) else list(location)
+    location = places[0]
     if "curious_coder" in actor:
-        body = {"urls": [search_url(t, location, days) for t in titles], "scrapeCompany": details}
+        body = {"urls": [search_url(t, p, days) for p in places for t in titles], "scrapeCompany": details}
         if per_title:
             body["limitPerSource"] = per_title
         return body

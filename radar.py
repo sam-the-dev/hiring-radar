@@ -45,13 +45,15 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
     if s.sources.get("linkedin"):
         mode = s.raw.get("linkedin_mode", "apify")
         terms = s.search_terms_for(days)
-        log.info("LinkedIn jobs via %s: %d titles as %d search(es) in %s, last %d day(s)%s", mode, len(s.titles),
-                 len(terms), s.location, days, " (quick: 25 per search)" if quick else "")
+        places = s.locations
+        log.info("LinkedIn jobs via %s: %d titles as %d search(es) x %d place(s) (%s), last %d day(s)%s", mode,
+                 len(s.titles), len(terms), len(places), " | ".join(places), days,
+                 " (quick: 25 per search)" if quick else "")
         if len(terms) == 1 and len(s.titles) > 1:
             log.info("  Boolean search: %s", terms[0][:150] + ("..." if len(terms[0]) > 150 else ""))
         if mode == "apify":
             try:
-                found += linkedin_apify.collect(terms, s.location, days, s.apify_token,
+                found += linkedin_apify.collect(terms, places, days, s.apify_token,
                                                 s.raw.get("apify_actor", linkedin_apify.DEFAULT_ACTOR),
                                                 per_title=25 if quick else s.raw.get("apify_max_per_title"),
                                                 details=bool(s.raw.get("apify_company_details", True)))
@@ -64,17 +66,27 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
                 mode = "guest"
         if mode != "apify":
             have = set(seen_jobs) | {seen.job_key(j) for _, j in found}     # earlier runs + Apify's half run
-            found += linkedin.collect(terms, s.location, days,
-                                      max_results=25 if quick else linkedin.LINKEDIN_CAP,
-                                      already_seen=have)
+            for place in places:
+                got = linkedin.collect(terms, place, days, max_results=25 if quick else linkedin.LINKEDIN_CAP,
+                                       already_seen=have)
+                have |= {seen.job_key(j) for _, j in got}
+                found += got
+                if linkedin.blocked():
+                    break
     if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
-        found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies, days=days)
+        found += ats.collect(s.titles, s.place_words, s.serper_key, s.exclude_companies, days=days,
+                             country=s.location)
 
     # Never handle the same job twice, whichever mode fetched it before (Apify or free).
     today = date.today().isoformat()
     before = len(found)
-    fresh = [(info, job) for info, job in found if seen.job_key(job) not in seen_jobs]
+    fresh, this_run = [], set()
+    for info, job in found:                    # also drops the same job found via two cities / sources
+        k = seen.job_key(job)
+        if k not in seen_jobs and k not in this_run:
+            this_run.add(k)
+            fresh.append((info, job))
     for _, job in found:
         seen_jobs.setdefault(seen.job_key(job), today)
     if before - len(fresh):
@@ -93,7 +105,7 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
             c.poster = Contact(name=info["poster_name"], title=info.get("poster_title", ""),
                                linkedin=info.get("poster_url", ""), persona="job poster")
     if s.sources.get("yc"):
-        for c in yc.collect(s.location, s.size_min, s.size_max):
+        for c in yc.collect(s.place_words, s.size_min, s.size_max):
             companies.setdefault(c.key, c)
 
     return {k: c for k, c in companies.items()

@@ -42,9 +42,11 @@ def title_matches(title: str, titles: list[str]) -> bool:
     return any(re.search(rf"\b{re.escape(x.lower())}\b", t) for x in titles)
 
 
-def location_matches(location: str, region: str) -> bool:
+def location_matches(location: str, region) -> bool:
+    """region: one place or a list of place words (any of them counts). Remote / blank also count."""
     loc = (location or "").lower()
-    return not region or region.lower() in loc or loc.strip() in {"remote", ""}
+    words = [region] if isinstance(region, str) else list(region or [])
+    return not words or any(w.lower() in loc for w in words if w) or loc.strip() in {"remote", ""}
 
 
 def _iso_from_ms(ms) -> str:
@@ -90,8 +92,9 @@ FETCHERS = {"lever": fetch_lever, "greenhouse": fetch_greenhouse, "ashby": fetch
 TITLES_PER_QUERY = 4     # Google allows ~32 words per search, so we OR a few titles at a time
 
 
-def collect(titles: list[str], region: str, serper_key: str, exclude: list[str],
-            days: int | None = None) -> list[tuple[dict, Job]]:
+def collect(titles: list[str], region, serper_key: str, exclude: list[str],
+            days: int | None = None, country: str = "") -> list[tuple[dict, Job]]:
+    """region: a place or list of place words to keep. country: added to the Google search (wider net)."""
     if not serper_key:
         log.info("ATS source skipped: no SERPER_API_KEY")
         return []
@@ -101,7 +104,8 @@ def collect(titles: list[str], region: str, serper_key: str, exclude: list[str],
         for site in sites:
             for group in groups:
                 ors = " OR ".join(f'"{t}"' for t in group)
-                for r in google(f"site:{site} ({ors}) {region}", serper_key, num=100):
+                where = country or (region if isinstance(region, str) else "")
+                for r in google(f"site:{site} ({ors}) {where}".strip(), serper_key, num=100):
                     slug = extract_slug(ats, r.get("link", ""))
                     if slug and not any(x in slug for x in exclude):
                         slugs[ats].add(slug)

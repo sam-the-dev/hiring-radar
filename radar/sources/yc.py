@@ -15,11 +15,13 @@ log = logging.getLogger(__name__)
 HIRING_URL = "https://yc-oss.github.io/api/companies/hiring.json"
 
 
-def collect(region: str, size_min: int, size_max: int) -> list[Company]:
+def collect(region, size_min: int, size_max: int) -> list[Company]:
+    """region: one place or a list of place words; a company matches if any word is in its locations."""
+    words = [region] if isinstance(region, str) else list(region or [])
     out: list[Company] = []
     for c in get_json(HIRING_URL) or []:
         where = " ".join(c.get("regions") or []) + " " + (c.get("all_locations") or "")
-        if region and region.lower() not in where.lower():
+        if words and not any(w.lower() in where.lower() for w in words if w):
             continue
         size = c.get("team_size")
         if isinstance(size, int) and not (size_min <= size <= size_max):
@@ -30,5 +32,5 @@ def collect(region: str, size_min: int, size_max: int) -> list[Company]:
         out.append(Company(name=c.get("name", ""), website=c.get("website", ""),
                            size=size if isinstance(size, int) else None,
                            description=c.get("one_liner") or (c.get("long_description") or "")[:500]))
-    log.info("  YC hiring companies in %s: %d", region, len(out))
+    log.info("  YC hiring companies in %s: %d", ", ".join(words[:4]), len(out))
     return out

@@ -1,6 +1,14 @@
 # Hiring Radar settings. Edit this file, not the code.
 
-location: India              # LinkedIn location text, e.g. "India", "Bengaluru", "United Kingdom"
+location: India              # country (used when "locations" below is empty)
+
+# Cities to search. Write them the way LinkedIn shows them in its location box.
+# LinkedIn also includes jobs ~25 miles around each city (Delhi -> Noida/Faridabad, Chandigarh -> Panchkula).
+locations:
+  - Gurugram, Haryana, India
+  - Delhi, India
+  - Chandigarh, India
+  - Mohali, Punjab, India
 posted_within_days: 30       # first run: 30 to backfill. Daily runs: 1 or 2.
 
 # Which job-title families to search. Each family = lookalike titles that mean the same job.

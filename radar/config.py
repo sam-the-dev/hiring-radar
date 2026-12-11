@@ -11,6 +11,15 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+# Other spellings of the same place, so "Gurgaon" in a job board still matches "Gurugram".
+CITY_ALIASES = {
+    "gurugram": ["gurgaon"], "gurgaon": ["gurugram"],
+    "delhi": ["new delhi", "delhi ncr", "ncr", "noida", "faridabad"], "new delhi": ["delhi", "delhi ncr", "ncr"],
+    "mohali": ["sahibzada ajit singh nagar", "sas nagar"], "chandigarh": ["panchkula", "tricity"],
+    "bengaluru": ["bangalore"], "bangalore": ["bengaluru"], "mumbai": ["bombay"],
+}
+
+
 @dataclass
 class Settings:
     raw: dict                                   # the whole config.yaml, for less-used options
@@ -50,6 +59,22 @@ class Settings:
     @property
     def location(self) -> str:
         return self.raw.get("location", "India")
+
+    @property
+    def locations(self) -> list[str]:
+        """Cities to search (LinkedIn spelling). Falls back to the single 'location'."""
+        locs = [str(x).strip() for x in self.raw.get("locations") or [] if str(x).strip()]
+        return locs or [self.location]
+
+    @property
+    def place_words(self) -> list[str]:
+        """Words that mean 'one of my cities' in a job's location text (job boards, YC).
+        'Gurugram, Haryana, India' -> gurugram + gurgaon, and so on."""
+        words: list[str] = []
+        for loc in self.locations:
+            city = loc.split(",")[0].strip().lower()
+            words += [city] + CITY_ALIASES.get(city, [])
+        return list(dict.fromkeys(words))
 
     @property
     def posted_within_days(self) -> int:

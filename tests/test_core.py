@@ -422,6 +422,27 @@ class TestBlocks(unittest.TestCase):
         self.assertIn('("A" OR "B" OR "C" OR "D")', queries[0])
 
 
+class TestPlaces(unittest.TestCase):
+    def test_city_aliases(self):
+        from radar.config import Settings
+        s = Settings(raw={"locations": ["Gurugram, Haryana, India", "Mohali, Punjab, India"]})
+        self.assertIn("gurgaon", s.place_words)
+        self.assertIn("sahibzada ajit singh nagar", s.place_words)
+        self.assertEqual(Settings(raw={"location": "India"}).locations, ["India"])
+
+    def test_apify_one_link_per_title_and_city(self):
+        body = linkedin_apify.build_input("curious_coder/linkedin-jobs-scraper", ['"SDR" OR "BDR"'],
+                                          ["Gurugram, Haryana, India", "Delhi, India"], 2, None)
+        self.assertEqual(len(body["urls"]), 2)
+        self.assertIn("Gurugram", body["urls"][0])
+
+    def test_job_board_location_match(self):
+        words = ["gurugram", "gurgaon", "delhi"]
+        self.assertTrue(ats.location_matches("Gurgaon, Haryana", words))
+        self.assertTrue(ats.location_matches("Remote", words))
+        self.assertFalse(ats.location_matches("Bengaluru", words))
+
+
 class TestNames(unittest.TestCase):
     def test_strips_stray_quotes(self):
         self.assertEqual(contacts.parse_linkedin_title("'Sudarshan Rai - Chief Executive Officer - Pharmizza | LinkedIn"),
