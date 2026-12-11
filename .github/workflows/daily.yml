@@ -15,7 +15,7 @@ jobs:
       - name: Write Google credentials
         env: { CREDS: "${{ secrets.GOOGLE_CREDENTIALS_JSON }}" }
         run: printf '%s' "$CREDS" > credentials.json
-      - run: python radar.py --days 1
+      - run: python radar.py --days 2
         env:
           SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}

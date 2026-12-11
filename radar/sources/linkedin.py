@@ -74,11 +74,11 @@ def parse_cards(html: str) -> list[dict]:
 
 def search(title: str, location: str, days: int, max_results: int = LINKEDIN_CAP,
            seen: set[str] | frozenset = frozenset()) -> list[dict]:
-    """Page through results for one search, newest first (sortBy=DD).
-    Stops at an empty page, LinkedIn's cap, max_results, or 2 pages in a row of jobs we already have
-    (newest first means everything after that is old news too)."""
+    """Page through results for one search, newest first (sortBy=DD). Stops at an empty page, LinkedIn's cap
+    or max_results. Jobs whose id is in `seen` are dropped. We do NOT stop early when we meet old jobs:
+    an earlier Apify run may have stopped half-way (out of credit), so new jobs can sit after old ones."""
     results: list[dict] = []
-    start, pages, old_pages = 0, 0, 0
+    start, pages = 0, 0
     while start < min(max_results, LINKEDIN_CAP):
         params = {"keywords": title, "location": location, "f_TPR": f"r{days * 86400}", "start": start,
                   "sortBy": "DD"}
@@ -91,10 +91,6 @@ def search(title: str, location: str, days: int, max_results: int = LINKEDIN_CAP
         pages += 1
         new = [c for c in cards if (c["job_id"] or c["url"]) not in seen]
         results.extend(new)
-        old_pages = 0 if new else old_pages + 1
-        if old_pages >= 2:
-            log.info("  ...reached jobs we already have, stopping early")
-            break
         start += len(cards)
     log.info("  LinkedIn %-35s %4d new jobs (%d pages)", title[:35], len(results), pages)
     return results

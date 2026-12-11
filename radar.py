@@ -1,7 +1,7 @@
 """STAGE 1: find every company hiring for your titles, qualify them, find decision makers.
 
     python radar.py                 # uses config.yaml
-    python radar.py --days 1        # daily run: only jobs posted in the last 24h
+    python radar.py --days 2        # daily run: last 48h (overlap is free: seen jobs are skipped)
     python radar.py --max-companies 20   # cap for a cheap test run (0 = no cap)
 
 Emails are NOT looked up here. Tick "Find email" on rows you want, then run enrich.py.
@@ -56,14 +56,17 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
                                                 per_title=25 if quick else s.raw.get("apify_max_per_title"),
                                                 details=bool(s.raw.get("apify_company_details", True)))
             except linkedin_apify.ApifyUnavailable as exc:
+                found += exc.partial
                 if s.raw.get("linkedin_fallback", "guest") != "guest":
                     raise SystemExit(f"Apify unavailable: {exc}")
-                log.warning("  Apify unavailable (%s). Switching to the free LinkedIn mode.", str(exc)[:160])
+                log.warning("  Apify unavailable (%s). Kept its %d jobs. Free LinkedIn mode fetches the rest.",
+                            str(exc)[:160], len(exc.partial))
                 mode = "guest"
         if mode != "apify":
+            have = set(seen_jobs) | {seen.job_key(j) for _, j in found}     # earlier runs + Apify's half run
             found += linkedin.collect(terms, s.location, days,
                                       max_results=25 if quick else linkedin.LINKEDIN_CAP,
-                                      already_seen=set(seen_jobs))
+                                      already_seen=have)
     if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
         found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)

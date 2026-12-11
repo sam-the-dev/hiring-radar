@@ -118,7 +118,12 @@ def _request(method: str, path: str, token: str, **kwargs):
 
 
 class ApifyUnavailable(Exception):
-    """Apify couldn't run at all (no credit left, bad token, Apify down). radar.py then uses the free mode."""
+    """Apify couldn't run, or stopped half-way (no credit left, bad token, Apify down).
+    `partial` holds the jobs it did get. radar.py keeps those and lets the free mode fetch the rest."""
+
+    def __init__(self, msg: str, partial: list | None = None):
+        super().__init__(msg)
+        self.partial = partial or []
 
 
 def collect(titles: list[str], location: str, days: int, token: str, actor: str = DEFAULT_ACTOR,
@@ -159,8 +164,9 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
         raise ApifyUnavailable(f"{exc} {body}".strip()) from exc
     except (requests.RequestException, KeyError, ValueError) as exc:
         raise ApifyUnavailable(str(exc)) from exc
-    if run["status"] != "SUCCEEDED" and not items:
-        raise ApifyUnavailable(f"run ended with status {run['status']} and no jobs (out of credit?)")
+    if run["status"] != "SUCCEEDED":     # ran out of credit / failed half-way: keep what we got, free mode does the rest
+        raise ApifyUnavailable(f"run ended with status {run['status']} (out of credit?)",
+                               partial=_to_jobs(items, days, waited))
 
     _save_cache(cache, items)
     return _to_jobs(items, days, waited)

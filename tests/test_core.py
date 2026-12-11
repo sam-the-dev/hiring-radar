@@ -245,7 +245,7 @@ class TestSearchAndMemory(unittest.TestCase):
         self.assertEqual(len(body["urls"]), 1)
         self.assertIn("keywords=%22SDR%22+OR+%22BDR%22", body["urls"][0])
 
-    def test_free_mode_stops_at_jobs_we_already_have(self):
+    def test_free_mode_skips_jobs_we_already_have(self):
         def page(ids):
             return "".join(f'<li><div class="base-card" data-entity-urn="urn:li:jobPosting:{i}">'
                            f'<h3 class="base-search-card__title">SDR</h3>'
@@ -258,9 +258,9 @@ class TestSearchAndMemory(unittest.TestCase):
             return SimpleNamespace(status_code=200, text=pages[len(calls) - 1] if len(calls) <= len(pages) else "")
 
         with mock.patch.object(linkedin, "polite_get", fake_get):
-            got = linkedin.search("SDR", "India", 1, seen={"3", "4", "5", "6", "7", "8"})
-        self.assertEqual([c["job_id"] for c in got], ["1", "2"])
-        self.assertEqual(len(calls), 3)            # page 1 new, pages 2+3 all old -> stop (never loads page 4)
+            got = linkedin.search("SDR", "India", 1, seen={"3", "4", "5", "6"})
+        self.assertEqual([c["job_id"] for c in got], ["1", "2", "7", "8"])   # new jobs AFTER old ones still found
+        self.assertEqual(len(calls), 5)            # reads every page until LinkedIn has no more
 
     def test_apify_out_of_credit_falls_back_to_free_and_skips_seen(self):
         import radar.config as cfg
@@ -279,6 +279,27 @@ class TestSearchAndMemory(unittest.TestCase):
             got = radar_cli.gather(s, 1, seen_jobs=seen_jobs)
         self.assertEqual(sorted(c.name for c in got.values()), ["New Co"])
         self.assertIn("2", seen_jobs)
+
+    def test_apify_stops_half_way_free_mode_fills_the_gap(self):
+        import radar.config as cfg
+        radar_cli = load_script("radar")
+        s = cfg.Settings(raw={"search_families": ["X"], "title_families": {"X": ["SDR"]},
+                              "sources": {"linkedin": True}, "linkedin_mode": "apify", "exclude_companies": []})
+        apify_got = [({"name": "Page1 Co"}, Job("SDR", "India", "u1", source="linkedin", job_id="1"))]
+        asked = {}
+
+        def half_run(*a, **kw):
+            raise linkedin_apify.ApifyUnavailable("status FAILED", partial=list(apify_got))
+
+        def free(terms, loc, days, max_results=0, already_seen=None):
+            asked["skip"] = set(already_seen)
+            return [({"name": "Page5 Co"}, Job("SDR", "India", "u5", source="linkedin", job_id="5"))]
+
+        with mock.patch("radar.sources.linkedin_apify.collect", half_run), \
+                mock.patch("radar.sources.linkedin.collect", free):
+            got = radar_cli.gather(s, 2, seen_jobs={})
+        self.assertEqual(sorted(c.name for c in got.values()), ["Page1 Co", "Page5 Co"])
+        self.assertIn("1", asked["skip"])          # free mode was told to skip what Apify already fetched
 
 
 class TestNames(unittest.TestCase):
