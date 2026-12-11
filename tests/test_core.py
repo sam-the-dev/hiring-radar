@@ -5,6 +5,7 @@ returns known data, so we test OUR logic: parsing, dedupe, scoring, persona wate
 """
 
 import csv
+import glob
 import importlib.util
 import os
 import sys
@@ -384,6 +385,17 @@ class TestSheetStore(unittest.TestCase):
         self.assertEqual(leads.get_all_values()[3][COLUMNS.index("Company")], "Gamma")   # right under the last
         self.assertTrue(leads.get_all_values()[3][COLUMNS.index("Posted")].startswith("=LET("))
         self.assertEqual(store.keys(), {"acme", "beta", "gamma"})
+
+    def test_replace_leads(self):
+        from radar.store import COLUMNS
+        book = FakeBook({})
+        store = self._open(book)
+        store.append([{"Key": "a", "Company": "A"}, {"Key": "b", "Company": "B"}, {"Key": "c", "Company": "C"}])
+        rows = store.all_leads()
+        store.replace_leads([r for r in rows if r["Key"] != "b"])
+        self.assertEqual([r["Company"] for r in store.all_leads()], ["A", "C"])
+        self.assertEqual(store.ws.get_all_values()[0], COLUMNS)
+        self.assertTrue(store.all_leads()[0]["Posted"].startswith("=LET("))
 
     def test_job_memory_and_waiting_list(self):
         book = FakeBook({})
@@ -787,3 +799,45 @@ class TestApiQuirks(unittest.TestCase):
         self.assertEqual(len(got), 24)
         self.assertTrue(all(b["num"] == 10 for b in bodies))
         self.assertEqual([b.get("page", 1) for b in bodies], [1, 2, 3])
+
+
+class TestRecheck(unittest.TestCase):
+    """Old leads: bad ones move to Skipped, good ones get GTM fit filled, new-style rows untouched."""
+
+    def test_recheck_csv(self):
+        rows = [
+            {"Key": "plywood", "Company": "Plywood", "Signal": "Hiring 1: Sales Development Representative",
+             "Intent": "15", "Reach": "20", "Size": "50", "Score": "75", "Fit": "40"},
+            {"Key": "voice", "Company": "VoiceCo", "Signal": "Hiring 2: Advertising Sales Rep - Voice",
+             "Intent": "22", "Reach": "20", "Score": "80"},
+            {"Key": "saas", "Company": "SaaS", "Signal": "Hiring 2: SDR, BDR", "Intent": "22", "Reach": "16",
+             "Size": "40", "Score": "70", "Email": "a@saas.com"},
+            {"Key": "new", "Company": "New", "GTM fit": "9", "Score": "70"},
+        ]
+        verdicts = {"Plywood": {"is_b2b": True, "sales_led": True, "gtm_fit": 5},
+                    "SaaS": {"is_b2b": True, "sales_led": True, "gtm_fit": 9, "category": "B2B SaaS"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CsvStore(os.path.join(tmp, "leads.csv"))
+            store.append(rows)
+            rc = load_script("recheck")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(rc, "open_store", lambda s: store), \
+                     mock.patch("radar.qualify.ask_llm", lambda c, s: verdicts[c.name]), \
+                     mock.patch("radar.qualify.describe", lambda c, s: None), \
+                     mock.patch.dict(os.environ, {"OPENAI_API_KEY": "k"}), \
+                     mock.patch.object(sys, "argv", ["recheck.py", "--config", os.path.join(ROOT, "config.yaml")]):
+                    self.assertEqual(rc.main(), 0)
+                self.assertTrue(glob.glob(os.path.join(tmp, "output", "leads_backup_*.csv")))
+            finally:
+                os.chdir(cwd)
+            left = {r["Key"]: r for r in store.all_leads()}
+            self.assertEqual(set(left), {"saas", "new"})
+            self.assertEqual(left["saas"]["GTM fit"], "9")
+            self.assertEqual(left["saas"]["Score"], str(22 + 9 * 3 + 10 + 16))
+            self.assertEqual(left["saas"]["Email"], "a@saas.com")          # nothing else lost
+            with open(store.skipped_path, newline="", encoding="utf-8") as f:
+                reasons = {r["Key"]: r["Reason"] for r in csv.DictReader(f)}
+            self.assertIn("low GTM fit 5/10", reasons["plywood"])
+            self.assertIn("job title not in your list", reasons["voice"])

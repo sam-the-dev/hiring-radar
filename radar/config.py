@@ -128,7 +128,7 @@ class Settings:
 
     @property
     def min_score(self) -> int:
-        return int(self.raw.get("min_score", 60))
+        return int(self.raw.get("min_score", 55))
 
     @property
     def min_gtm_fit(self) -> int:

@@ -127,13 +127,7 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
 
 
 def describe(c: Company, s) -> None:
-    """Get text for the LLM: newest LinkedIn job description, else the homepage."""
-    li_jobs = sorted((j for j in c.jobs if j.job_id), key=lambda j: j.posted, reverse=True)
-    if li_jobs and not c.description:          # Apify may already have given us the description
-        c.description = linkedin.job_description(li_jobs[0].job_id)
-    if not c.description:
-        c.website = c.website or qualify.find_website(c.name, s.serper_key)
-        c.description = qualify.homepage_text(c.website)
+    qualify.describe(c, s)
 
 
 def opener(c: Company) -> str:

@@ -145,6 +145,12 @@ class CsvStore:
                 w.writeheader()
             w.writerows(rows)
 
+    def all_leads(self) -> list[dict]:
+        return self._read()
+
+    def replace_leads(self, rows: list[dict]) -> None:
+        self._write(rows)
+
     def rows_to_enrich(self) -> list[tuple[int, dict]]:
         return [(i, r) for i, r in enumerate(self._read()) if is_ticked(r.get("Find email")) and not r.get("Email")]
 
@@ -303,6 +309,29 @@ class SheetStore:
         _retry(self.waiting_ws.batch_clear, ["A2:A"])
         if items:
             self._write_after_last(self.waiting_ws, [[json.dumps(i, ensure_ascii=False)[:49000]] for i in items], "RAW")
+
+    # ---------- recheck (rewrite the Leads tab in place) ----------
+    def all_leads(self) -> list[dict]:
+        values = _retry(self.ws.get_all_values)
+        if not values:
+            return []
+        head = values[0]
+        return [dict(zip(head, r)) for r in values[1:] if any(str(c).strip() for c in r)]
+
+    def replace_leads(self, rows: list[dict]) -> None:
+        """Overwrite every lead row (header stays). Used by recheck.py after it removed bad leads."""
+        _retry(self.ws.batch_clear, ["A2:ZZ"])
+        if rows:
+            values = [[POSTED_FORMULA if c == "Posted" else r.get(c, "") for c in COLUMNS] for r in rows]
+            _retry(self.ws.update, values, "A2", value_input_option="USER_ENTERED")
+        col = COLUMNS.index("Find email")
+        try:   # tick-boxes on the kept rows, none on the now-empty rows below
+            _retry(self.book.batch_update, {"requests": [
+                {"setDataValidation": {"range": {"sheetId": self.ws.id, "startRowIndex": len(rows) + 1,
+                                                 "startColumnIndex": col, "endColumnIndex": col + 1}}},
+                self._checkbox_request(1, len(rows) + 1)]})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not reset tick-boxes: %s", exc)
 
     # ---------- stage 2 ----------
     def rows_to_enrich(self) -> list[tuple[int, dict]]:
