@@ -22,6 +22,7 @@ class Settings:
     gemini_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
     groq_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", ""))
     openrouter_key: str = field(default_factory=lambda: os.getenv("OPENROUTER_API_KEY", ""))
+    openai_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", ""))
     llm_model_override: str = field(default_factory=lambda: os.getenv("LLM_MODEL", ""))
     apify_token: str = field(default_factory=lambda: os.getenv("APIFY_TOKEN", ""))
     hunter_key: str = field(default_factory=lambda: os.getenv("HUNTER_API_KEY", ""))
@@ -33,10 +34,13 @@ class Settings:
     DEFAULT_MODELS = {"gemini": "gemini-3.5-flash-lite", "groq": "openai/gpt-oss-120b",
                       "openrouter": "openrouter/free"}
 
+    def key_for(self, provider: str) -> str:
+        return {"gemini": self.gemini_key, "groq": self.groq_key, "openai": self.openai_key,
+                "openrouter": self.openrouter_key}.get(provider, "")
+
     @property
     def llm_key(self) -> str:
-        return {"gemini": self.gemini_key, "groq": self.groq_key,
-                "openrouter": self.openrouter_key}.get(self.llm_provider, "")
+        return self.key_for(self.llm_provider)
 
     @property
     def llm_model(self) -> str:
@@ -69,6 +73,14 @@ class Settings:
     @property
     def exclude_companies(self) -> list[str]:
         return [c.lower() for c in self.raw.get("exclude_companies", [])]
+
+    @property
+    def search_terms(self) -> list[str]:
+        """What we type into LinkedIn's search box. boolean_search -> one combined search."""
+        titles = self.titles
+        if self.raw.get("boolean_search") and len(titles) > 1:
+            return [" OR ".join(f'"{t}"' for t in titles)]
+        return titles
 
     @property
     def my_offer(self) -> str:

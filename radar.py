@@ -18,7 +18,7 @@ import time
 from dataclasses import asdict
 from datetime import date
 
-from radar import config, contacts, qualify, scoring
+from radar import config, contacts, qualify, scoring, seen
 from radar.models import Company, Contact, Job, company_key
 from radar.search import CALLS
 from radar.sources import ats, linkedin, linkedin_apify, yc
@@ -37,25 +37,46 @@ def parse_args():
     return p.parse_args()
 
 
-def gather(s, days: int, quick: bool = False) -> dict[str, Company]:
+def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> dict[str, Company]:
     """Run every enabled source and merge jobs into one Company per key.
     quick=True (test runs): first LinkedIn page per title only, and skip the ATS source."""
+    seen_jobs = seen_jobs if seen_jobs is not None else {}
     found: list[tuple[dict, object]] = []
     if s.sources.get("linkedin"):
         mode = s.raw.get("linkedin_mode", "apify")
-        log.info("LinkedIn jobs via %s: %d titles in %s, last %d day(s)%s", mode, len(s.titles), s.location,
-                 days, " (quick: 25 per title)" if quick else "")
+        terms = s.search_terms
+        log.info("LinkedIn jobs via %s: %d titles as %d search(es) in %s, last %d day(s)%s", mode, len(s.titles),
+                 len(terms), s.location, days, " (quick: 25 per search)" if quick else "")
+        if len(terms) == 1 and len(s.titles) > 1:
+            log.info("  Boolean search: %s", terms[0][:150] + ("..." if len(terms[0]) > 150 else ""))
         if mode == "apify":
-            found += linkedin_apify.collect(s.titles, s.location, days, s.apify_token,
-                                            s.raw.get("apify_actor", linkedin_apify.DEFAULT_ACTOR),
-                                            per_title=25 if quick else s.raw.get("apify_max_per_title"),
-                                            details=bool(s.raw.get("apify_company_details", True)))
-        else:
-            found += linkedin.collect(s.titles, s.location, days,
-                                      max_results=25 if quick else linkedin.LINKEDIN_CAP)
+            try:
+                found += linkedin_apify.collect(terms, s.location, days, s.apify_token,
+                                                s.raw.get("apify_actor", linkedin_apify.DEFAULT_ACTOR),
+                                                per_title=25 if quick else s.raw.get("apify_max_per_title"),
+                                                details=bool(s.raw.get("apify_company_details", True)))
+            except linkedin_apify.ApifyUnavailable as exc:
+                if s.raw.get("linkedin_fallback", "guest") != "guest":
+                    raise SystemExit(f"Apify unavailable: {exc}")
+                log.warning("  Apify unavailable (%s). Switching to the free LinkedIn mode.", str(exc)[:160])
+                mode = "guest"
+        if mode != "apify":
+            found += linkedin.collect(terms, s.location, days,
+                                      max_results=25 if quick else linkedin.LINKEDIN_CAP,
+                                      already_seen=set(seen_jobs))
     if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
         found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)
+
+    # Never handle the same job twice, whichever mode fetched it before (Apify or free).
+    today = date.today().isoformat()
+    before = len(found)
+    fresh = [(info, job) for info, job in found if seen.job_key(job) not in seen_jobs]
+    for _, job in found:
+        seen_jobs.setdefault(seen.job_key(job), today)
+    if before - len(fresh):
+        log.info("  %d of %d jobs were already fetched in earlier runs: skipped", before - len(fresh), before)
+    found = fresh
 
     companies: dict[str, Company] = {}
     for info, job in found:
@@ -114,7 +135,8 @@ def to_row(c: Company) -> dict:
 
 
 BATCH = 20                                   # save to the sheet every 20 companies
-PENDING_FILE = "output/pending.json"         # companies waiting for the AI (free daily limit reached)
+PENDING_FILE = "output/pending.json"
+SEEN_FILE = "output/seen_jobs.json"          # every job id fetched so far (Apify or free mode)
 
 
 def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company, str]], list[Company]]:
@@ -207,12 +229,13 @@ def main() -> int:
 
     # 1. Collect + dedupe against everything we've ever stored
     log.info("STEP 1/4  Collecting jobs")
-    companies = gather(s, days, quick=bool(a.max_companies))
+    seen_jobs = seen.load(SEEN_FILE)
+    companies = gather(s, days, quick=bool(a.max_companies), seen_jobs=seen_jobs)
     waiting = load_pending()
     for k, c in waiting.items():                 # companies parked last time because the AI ran out
         companies.setdefault(k, c)
-    seen = store.keys()
-    new = [c for k, c in companies.items() if k not in seen]
+    known = store.keys()
+    new = [c for k, c in companies.items() if k not in known]
     log.info("  %d companies hiring (%d from the waiting list), %d already in your sheet, %d new",
              len(companies), len(waiting), len(companies) - len(new), len(new))
     if a.max_companies:
@@ -233,6 +256,8 @@ def main() -> int:
             break
     if parked or not a.max_companies:            # test runs don't clear the waiting list
         save_pending(parked)
+    if not a.max_companies:                      # test runs only look at a few companies: don't mark the rest as done
+        seen.save(seen_jobs, SEEN_FILE)
     if parked:
         log.warning("%d companies are waiting for the AI. They'll be checked first on your next run "
                     "(saved in %s).", len(parked), PENDING_FILE)

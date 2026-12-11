@@ -112,19 +112,23 @@ def _gemini(prompt: str, key: str, model: str) -> dict:
 
 
 def _openai_compatible(prompt: str, key: str, model: str, base_url: str) -> dict:
-    """Groq and OpenRouter both speak the OpenAI chat format, so one function serves both."""
-    body = {"model": model, "temperature": 0.1, "response_format": {"type": "json_object"},
-            "messages": [{"role": "user", "content": prompt}]}
+    """Groq, OpenAI and OpenRouter all speak the same chat format, so one function serves all three."""
+    messages = [{"role": "user", "content": prompt}]
     extras = {}
-    if "gpt-oss" in model:
-        extras = {"reasoning_effort": "low"}       # less "thinking" = fewer tokens used from the daily allowance
+    if "gpt-oss" in model or base_url == PROVIDERS["openai"]:
+        extras = {"reasoning_effort": "low"}       # less "thinking" = fewer tokens = cheaper / longer free quota
     elif "qwen" in model:
         extras = {"reasoning_format": "hidden"}
-    resp = SESSION.post(f"{base_url}/chat/completions", timeout=60,
-                        headers={"Authorization": f"Bearer {key}"}, json={**body, **extras})
-    if resp.status_code == 400 and extras:     # model doesn't know the extra setting: try plain
+    attempts = [   # if a model rejects a setting (HTTP 400), try again with fewer settings
+        {"model": model, "temperature": 0.1, "response_format": {"type": "json_object"}, "messages": messages, **extras},
+        {"model": model, "response_format": {"type": "json_object"}, "messages": messages},
+        {"model": model, "messages": messages},
+    ]
+    for body in attempts:
         resp = SESSION.post(f"{base_url}/chat/completions", timeout=60,
                             headers={"Authorization": f"Bearer {key}"}, json=body)
+        if resp.status_code != 400 or "model" in resp.text.lower()[:300] and "not" in resp.text.lower()[:300]:
+            break
     resp.raise_for_status()
     return _parse_json(resp.json()["choices"][0]["message"]["content"])
 
@@ -132,21 +136,22 @@ def _openai_compatible(prompt: str, key: str, model: str, base_url: str) -> dict
 PROVIDERS = {   # name -> (base_url or None for Gemini)
     "gemini": None,
     "groq": "https://api.groq.com/openai/v1",
+    "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
 }
 
 
-_LLM_DISABLED = {"reason": ""}     # set once the key is rejected, so we don't repeat the same error 100 times
+_LLM_DISABLED = {"reason": ""}     # set once EVERY provider's key was rejected
+_BAD_KEYS: set[str] = set()        # providers whose key was rejected (401/403): skip them for the rest of the run
 _OUT_OF_QUOTA = {"done": False}    # every model in the chain has used up today's free allowance
 _EXHAUSTED: set[str] = set()       # models that hit their daily limit this run
 MAX_TEXT_CHARS = 3000              # ~800 tokens; job descriptions can be 3x longer and the rest is fluff
 SHORT_WAIT_LIMIT = 90              # Groq says "wait N seconds": wait if N is small, else move to the next model
 
-# Free Groq models, best first. Each has its OWN daily allowance (about 200K tokens/day each),
-# so when one runs out we move to the next. Override the list with llm_models in config.yaml.
-DEFAULT_MODEL_CHAIN = {
-    "groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
-}
+# Free Groq models first, paid OpenAI last. Each Groq model has its OWN daily allowance (~200K tokens/day),
+# so when one runs out we move to the next. Override with llm_models in config.yaml ("provider:model").
+DEFAULT_MODEL_CHAIN = ["groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b", "groq:qwen/qwen3.8-27b",
+                       "openai:gpt-6-luna"]
 
 
 def out_of_quota() -> bool:
@@ -161,28 +166,45 @@ def _retry_after(resp) -> float:
         return 0.0
 
 
-def model_chain(settings) -> list[str]:
-    custom = settings.raw.get("llm_models") if hasattr(settings, "raw") else None
+def model_chain(settings) -> list[tuple[str, str]]:
+    """[(provider, model), ...] in the order to try them. Steps without a key in .env are left out."""
     if getattr(settings, "llm_model_override", ""):
-        return [settings.llm_model_override]
-    if custom:
-        return list(custom)
-    return DEFAULT_MODEL_CHAIN.get(settings.llm_provider, [settings.llm_model])
+        entries = [f"{settings.llm_provider}:{settings.llm_model_override}"]
+    else:
+        raw = getattr(settings, "raw", {}) or {}
+        entries = list(raw.get("llm_models") or DEFAULT_MODEL_CHAIN)
+    chain = []
+    for e in entries:
+        provider, _, model = str(e).partition(":")
+        if not model or provider not in PROVIDERS:          # plain "model" -> provider from .env
+            provider, model = settings.llm_provider, str(e)
+        if _key(settings, provider):
+            chain.append((provider, model))
+    return chain
+
+
+def _key(settings, provider: str) -> str:
+    if hasattr(settings, "key_for"):
+        return settings.key_for(provider)
+    return getattr(settings, "llm_key", "") if provider == getattr(settings, "llm_provider", "") else ""
 
 
 def ask_llm(company: Company, settings) -> dict:
-    """Ask the configured LLM (LLM_PROVIDER in .env). {} if no key, no text, or any failure.
-    Groq: tries each model in the chain. "Slow down, wait 20s" -> we wait. "Daily limit reached" -> next model.
-    All models used up -> out_of_quota() turns True and radar.py parks the remaining companies for the next run."""
-    provider, key = settings.llm_provider, settings.llm_key
-    if _LLM_DISABLED["reason"] or _OUT_OF_QUOTA["done"] or not key or not company.description \
-            or provider not in PROVIDERS:
+    """Ask the AI about one company. {} if no key, no text, or any failure.
+    Tries each (provider, model) in the chain: "slow down, wait 20s" -> we wait; "daily limit reached" or
+    "out of credit" -> next model. All used up -> out_of_quota() turns True and radar.py parks the rest."""
+    if _LLM_DISABLED["reason"] or _OUT_OF_QUOTA["done"] or not company.description:
+        return {}
+    chain = model_chain(settings)
+    if not chain:
         return {}
     prompt = PROMPT.format(name=company.name, signal=company.signal, text=company.description[:MAX_TEXT_CHARS],
                            offer=getattr(settings, "my_offer", "") or "B2B outbound and sales automation")
-    for model in model_chain(settings):
-        if model in _EXHAUSTED:
+    for provider, model in chain:
+        step = f"{provider}:{model}"
+        if step in _EXHAUSTED or provider in _BAD_KEYS:
             continue
+        key = _key(settings, provider)
         for _ in range(4):
             try:
                 if provider == "gemini":
@@ -191,12 +213,17 @@ def ask_llm(company: Company, settings) -> dict:
             except requests.HTTPError as exc:
                 resp = exc.response
                 code = resp.status_code if resp is not None else 0
+                body = (resp.text if resp is not None else "").lower()
                 if code in (401, 403):
-                    _LLM_DISABLED["reason"] = f"{provider} rejected the API key (HTTP {code})"
-                    log.error("%s. Check the %s_API_KEY line in .env (no quotes, no spaces). "
-                              "Continuing WITHOUT AI qualification for this run.", _LLM_DISABLED["reason"],
+                    _BAD_KEYS.add(provider)
+                    log.error("%s rejected the API key (HTTP %s). Check the %s_API_KEY line in .env "
+                              "(no quotes, no spaces). Trying the next AI in the list.", provider, code,
                               provider.upper())
-                    return {}
+                    break
+                if code == 429 and ("quota" in body or "billing" in body or "credit" in body):
+                    _EXHAUSTED.add(step)    # paid account out of money (OpenAI says "insufficient_quota")
+                    log.warning("  %s is out of credit. Switching to the next AI.", step)
+                    break
                 if code == 429:
                     wait = _retry_after(resp)
                     if 0 < wait <= SHORT_WAIT_LIMIT:
@@ -206,23 +233,28 @@ def ask_llm(company: Company, settings) -> dict:
                     if wait == 0:          # no hint: short pause, then try again
                         time.sleep(15)
                         continue
-                    _EXHAUSTED.add(model)
-                    log.warning("  AI model %s used up its free daily limit. Switching to the next one.", model)
+                    _EXHAUSTED.add(step)
+                    log.warning("  AI model %s used up its daily limit. Switching to the next one.", step)
                     break
-                if code in (400, 404) and resp is not None and "model" in resp.text.lower():
-                    _EXHAUSTED.add(model)   # model renamed/retired: skip it
-                    log.warning("  AI model %s is not available (%s). Skipping it.", model, code)
+                if code in (400, 404) and "model" in body:
+                    _EXHAUSTED.add(step)   # model renamed/retired: skip it
+                    log.warning("  AI model %s is not available (%s). Skipping it.", step, code)
                     break
-                log.warning("LLM (%s) failed for %s: %s", model, company.name, exc)
+                log.warning("LLM (%s) failed for %s: %s", step, company.name, exc)
                 return {}
             except (requests.RequestException, KeyError, IndexError, ValueError) as exc:
-                log.warning("LLM (%s) failed for %s: %s", model, company.name, exc)
+                log.warning("LLM (%s) failed for %s: %s", step, company.name, exc)
                 return {}
         else:
-            _EXHAUSTED.add(model)          # kept being told to slow down; try the next model
+            _EXHAUSTED.add(step)           # kept being told to slow down; try the next model
+    if all(p in _BAD_KEYS for p, _ in chain):
+        _LLM_DISABLED["reason"] = "every AI key was rejected"
+        log.error("Every AI key was rejected. Continuing WITHOUT AI qualification for this run.")
+        return {}
     _OUT_OF_QUOTA["done"] = True
-    log.warning("All free AI models are used up for today. The remaining companies wait for the next run.")
+    log.warning("All AI models are used up for today. The remaining companies wait for the next run.")
     return {}
+
 
 def apply_verdict(company: Company, v: dict) -> None:
     company.is_b2b = v.get("is_b2b")

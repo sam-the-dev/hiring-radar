@@ -117,10 +117,14 @@ def _request(method: str, path: str, token: str, **kwargs):
     return resp.json()
 
 
+class ApifyUnavailable(Exception):
+    """Apify couldn't run at all (no credit left, bad token, Apify down). radar.py then uses the free mode."""
+
+
 def collect(titles: list[str], location: str, days: int, token: str, actor: str = DEFAULT_ACTOR,
             per_title: int | None = None, details: bool = True) -> list[tuple[dict, Job]]:
     if not token:
-        raise SystemExit("APIFY_TOKEN is missing in .env (needed because linkedin_mode is 'apify').")
+        raise ApifyUnavailable("APIFY_TOKEN is missing in .env")
     payload = build_input(actor, titles, location, days, per_title, details)
     cache = _cache_path(actor, payload)
     items = _load_cache(cache)
@@ -130,7 +134,7 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
     waited = 0
     try:
         run = _request("POST", f"/acts/{actor.replace('/', '~')}/runs", token, json=payload)["data"]
-        log.info("  Apify run started: %s, %d titles%s", actor, len(titles),
+        log.info("  Apify run started: %s, %d search(es)%s", actor, len(titles),
                  f", up to {per_title} jobs each" if per_title else "")
         while run["status"] in ("READY", "RUNNING") and waited < MAX_WAIT_SECONDS:
             try:
@@ -150,9 +154,13 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
             log.warning("  Apify run ended with status %s. Using whatever rows it saved.", run["status"])
         items = _request("GET", f"/datasets/{run['defaultDatasetId']}/items", token,
                          params={"clean": "true", "format": "json"})
+    except requests.HTTPError as exc:
+        body = exc.response.text[:200] if exc.response is not None else ""
+        raise ApifyUnavailable(f"{exc} {body}".strip()) from exc
     except (requests.RequestException, KeyError, ValueError) as exc:
-        log.error("  Apify failed: %s", exc)
-        return []
+        raise ApifyUnavailable(str(exc)) from exc
+    if run["status"] != "SUCCEEDED" and not items:
+        raise ApifyUnavailable(f"run ended with status {run['status']} and no jobs (out of credit?)")
 
     _save_cache(cache, items)
     return _to_jobs(items, days, waited)

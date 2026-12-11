@@ -72,32 +72,42 @@ def parse_cards(html: str) -> list[dict]:
     return unique
 
 
-def search(title: str, location: str, days: int, max_results: int = LINKEDIN_CAP) -> list[dict]:
-    """Page through every result for one title. Stops at an empty page, LinkedIn's cap, or max_results."""
+def search(title: str, location: str, days: int, max_results: int = LINKEDIN_CAP,
+           seen: set[str] | frozenset = frozenset()) -> list[dict]:
+    """Page through results for one search, newest first (sortBy=DD).
+    Stops at an empty page, LinkedIn's cap, max_results, or 2 pages in a row of jobs we already have
+    (newest first means everything after that is old news too)."""
     results: list[dict] = []
-    start = 0
+    start, pages, old_pages = 0, 0, 0
     while start < min(max_results, LINKEDIN_CAP):
-        params = {"keywords": title, "location": location, "f_TPR": f"r{days * 86400}", "start": start}
+        params = {"keywords": title, "location": location, "f_TPR": f"r{days * 86400}", "start": start,
+                  "sortBy": "DD"}
         resp = polite_get(SEARCH_URL, params=params)
         if resp is None or resp.status_code != 200:
             break
         cards = parse_cards(resp.text)
         if not cards:
             break
-        results.extend(cards)
+        pages += 1
+        new = [c for c in cards if (c["job_id"] or c["url"]) not in seen]
+        results.extend(new)
+        old_pages = 0 if new else old_pages + 1
+        if old_pages >= 2:
+            log.info("  ...reached jobs we already have, stopping early")
+            break
         start += len(cards)
-    log.info("  LinkedIn %-35r %4d jobs", title, len(results))
+    log.info("  LinkedIn %-35s %4d new jobs (%d pages)", title[:35], len(results), pages)
     return results
 
 
 def collect(titles: list[str], location: str, days: int,
-            max_results: int = LINKEDIN_CAP) -> list[tuple[dict, Job]]:
-    """All titles -> list of (company_info, Job). Same job found by two titles is kept once.
-    max_results caps each title's paging (used by quick test runs)."""
+            max_results: int = LINKEDIN_CAP, already_seen: set[str] | None = None) -> list[tuple[dict, Job]]:
+    """All searches -> list of (company_info, Job). Same job found by two searches is kept once.
+    max_results caps each search's paging (quick test runs). already_seen = job ids fetched in earlier runs."""
     seen_jobs: set[str] = set()
     out: list[tuple[dict, Job]] = []
     for title in titles:
-        for c in search(title, location, days, max_results):
+        for c in search(title, location, days, max_results, already_seen or frozenset()):
             jid = c["job_id"] or c["url"]
             if jid in seen_jobs:
                 continue

@@ -168,6 +168,7 @@ class TestModelChain(unittest.TestCase):
         qualify._EXHAUSTED.clear()
         qualify._OUT_OF_QUOTA["done"] = False
         qualify._LLM_DISABLED["reason"] = ""
+        qualify._BAD_KEYS.clear()
         self.settings = SimpleNamespace(llm_provider="groq", llm_key="k", llm_model_override="", my_offer="x",
                                         raw={"llm_models": ["big", "small"]})
         self.company = Company(name="Acme", description="We sell CRM software to banks")
@@ -200,6 +201,27 @@ class TestModelChain(unittest.TestCase):
             self.assertEqual(self.q.ask_llm(self.company, self.settings), {})
         self.assertTrue(self.q.out_of_quota())
 
+    def test_paid_openai_after_free_groq(self):
+        used = []
+
+        def fake(prompt, key, model, url):
+            used.append((key, model))
+            if "groq" in url:
+                self._limit()
+            return {"is_b2b": True}
+
+        s = SimpleNamespace(llm_provider="groq", llm_model_override="", my_offer="x",
+                            raw={"llm_models": ["groq:a", "groq:b", "openai:gpt-6-luna"]},
+                            key_for=lambda p: {"groq": "g", "openai": "o"}.get(p, ""))
+        with mock.patch.object(self.q, "_openai_compatible", fake):
+            self.assertEqual(self.q.ask_llm(self.company, s), {"is_b2b": True})
+        self.assertEqual(used, [("g", "a"), ("g", "b"), ("o", "gpt-6-luna")])
+
+    def test_steps_without_key_are_skipped(self):
+        s = SimpleNamespace(llm_provider="groq", llm_model_override="",
+                            raw={"llm_models": ["groq:a", "openai:b"]}, key_for=lambda p: "g" if p == "groq" else "")
+        self.assertEqual(self.q.model_chain(s), [("groq", "a")])
+
     def test_long_text_is_trimmed(self):
         seen = {}
         self.company.description = "x" * 20000
@@ -207,6 +229,56 @@ class TestModelChain(unittest.TestCase):
                                lambda p, k, m, u: seen.setdefault("len", len(p)) and {}):
             self.q.ask_llm(self.company, self.settings)
         self.assertLess(seen["len"], 6000)
+
+
+class TestSearchAndMemory(unittest.TestCase):
+    def test_boolean_search_is_one_search(self):
+        from radar.config import Settings
+        s = Settings(raw={"search_families": ["X"], "title_families": {"X": ["SDR", "Sales Development Representative"]},
+                          "boolean_search": True})
+        self.assertEqual(s.search_terms, ['"SDR" OR "Sales Development Representative"'])
+        s.raw["boolean_search"] = False
+        self.assertEqual(s.search_terms, ["SDR", "Sales Development Representative"])
+
+    def test_curious_coder_boolean_url(self):
+        body = linkedin_apify.build_input("curious_coder/linkedin-jobs-scraper", ['"SDR" OR "BDR"'], "India", 1, None)
+        self.assertEqual(len(body["urls"]), 1)
+        self.assertIn("keywords=%22SDR%22+OR+%22BDR%22", body["urls"][0])
+
+    def test_free_mode_stops_at_jobs_we_already_have(self):
+        def page(ids):
+            return "".join(f'<li><div class="base-card" data-entity-urn="urn:li:jobPosting:{i}">'
+                           f'<h3 class="base-search-card__title">SDR</h3>'
+                           f'<h4 class="base-search-card__subtitle"><a href="#">Co{i}</a></h4></div></li>' for i in ids)
+        pages = [page([1, 2]), page([3, 4]), page([5, 6]), page([7, 8])]
+        calls = []
+
+        def fake_get(url, params=None, **kw):
+            calls.append(params["start"])
+            return SimpleNamespace(status_code=200, text=pages[len(calls) - 1] if len(calls) <= len(pages) else "")
+
+        with mock.patch.object(linkedin, "polite_get", fake_get):
+            got = linkedin.search("SDR", "India", 1, seen={"3", "4", "5", "6", "7", "8"})
+        self.assertEqual([c["job_id"] for c in got], ["1", "2"])
+        self.assertEqual(len(calls), 3)            # page 1 new, pages 2+3 all old -> stop (never loads page 4)
+
+    def test_apify_out_of_credit_falls_back_to_free_and_skips_seen(self):
+        import radar.config as cfg
+        radar_cli = load_script("radar")
+        s = cfg.Settings(raw={"search_families": ["X"], "title_families": {"X": ["SDR", "BDR"]}, "boolean_search": True,
+                              "sources": {"linkedin": True}, "linkedin_mode": "apify", "exclude_companies": []})
+        free_jobs = [({"name": "Old Co"}, Job("SDR", "India", "u1", source="linkedin", job_id="1")),
+                     ({"name": "New Co"}, Job("SDR", "India", "u2", source="linkedin", job_id="2"))]
+
+        def no_credit(*a, **kw):
+            raise linkedin_apify.ApifyUnavailable("402 not enough usage")
+
+        seen_jobs = {"1": "2026-12-01"}
+        with mock.patch("radar.sources.linkedin_apify.collect", no_credit), \
+                mock.patch("radar.sources.linkedin.collect", lambda *a, **kw: list(free_jobs)) as _:
+            got = radar_cli.gather(s, 1, seen_jobs=seen_jobs)
+        self.assertEqual(sorted(c.name for c in got.values()), ["New Co"])
+        self.assertIn("2", seen_jobs)
 
 
 class TestNames(unittest.TestCase):
@@ -296,6 +368,7 @@ class TestEndToEnd(unittest.TestCase):
             patches = [
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
                 mock.patch.object(radar_cli, "PENDING_FILE", os.path.join(tmp, "pending.json")),
+                mock.patch.object(radar_cli, "SEEN_FILE", os.path.join(tmp, "seen.json")),
                 mock.patch.object(enrich_cli, "open_store", lambda s: store),
                 mock.patch("radar.sources.linkedin.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
@@ -357,6 +430,7 @@ class TestEndToEnd(unittest.TestCase):
             patches = [
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
                 mock.patch.object(radar_cli, "PENDING_FILE", pending),
+                mock.patch.object(radar_cli, "SEEN_FILE", os.path.join(tmp, "seen.json")),
                 mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.qualify.ask_llm", fake_llm),
                 mock.patch("radar.qualify.out_of_quota", lambda: quota["left"] <= 0 and quota.get("tried", False)),
