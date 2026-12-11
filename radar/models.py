@@ -46,7 +46,10 @@ class Company:
     # Filled by qualify.py
     is_b2b: bool | None = None
     sales_led: bool | None = None
-    is_staffing: bool | None = None   # recruiters posting for clients get dropped
+    is_staffing: bool | None = None   # staffing / recruitment / BPO firms get dropped
+    is_consumer: bool | None = None   # sells to individuals -> dropped
+    category: str = ""                # e.g. "B2B SaaS", "plywood manufacturer"
+    gtm_fit: int | None = None        # 0-10: how much a GTM engineer could help them (the AI's judgement)
     what_they_do: str = ""
     sells_to: str = ""            # who their customers are
     where_we_help: str = ""       # where my automation fits into their sales process

@@ -74,24 +74,106 @@ def homepage_text(url: str, max_chars: int = 3500) -> str:
     return re.sub(r"\s+", " ", " ".join(p.parts))[:max_chars]
 
 
-PROMPT = """You qualify companies for B2B outbound. Answer ONLY with JSON:
-{{"is_b2b": true/false, "sales_led": true/false, "is_staffing": true/false,
-  "est_employees": <integer or null>,
-  "what_they_do": "<max 15 words: what they sell>",
-  "sells_to": "<max 12 words: who buys it, e.g. 'HR heads at mid-size US companies'>",
-  "fit_reason": "<max 20 words: why they'd need outbound / pipeline help>",
-  "where_we_help": "<max 40 words: the specific spot in THEIR sales process where my offer helps, tied to the roles they're hiring. Concrete, plain English, no buzzwords.>"}}
+PROMPT = """You are a company qualification engine for a GTM automation freelancer.
 
-is_b2b: mainly sells to businesses.
-sales_led: sells through a sales team (demos, SDRs, account executives), not only self-serve or consumer.
-is_staffing: a recruitment/staffing/outsourcing firm posting this job FOR a client (not hiring for itself).
-est_employees: only if the text gives a clue, else null.
+Your job is to determine whether a company is a good potential client for this offer:
 
-My offer: {offer}
+OFFER: {offer}
 
-Company: {name}
-Roles they're hiring: {signal}
-Text: {text}
+COMPANY: {name}
+HIRING SIGNAL: {signal}
+COMPANY / JOB DESCRIPTION: {text}
+
+Evaluate the company's actual business model, customers, and likely sales acquisition method. Do not confuse being B2B with being a good GTM fit.
+
+## CLASSIFICATION RULES
+
+1. B2B: Does the company primarily sell products or services to other businesses?
+
+2. Sales-led: Does winning customers likely involve a dedicated sales team, prospecting, sales conversations, or account executives? Hiring SDR/BDR/Inside Sales is evidence, but not proof of outbound selling.
+
+3. Staffing: TRUE if the company operates in staffing, recruitment, manpower supply, outsourcing, BPO, call centers, or job portals. ALWAYS REJECT these companies, even if they hire their own salespeople.
+
+4. Consumer: TRUE if the primary business sells to individuals for personal use, including students, home buyers, patients, shoppers, borrowers, or insurance customers. A company being B2B does not automatically make it a good fit.
+
+## GTM FIT SCORING (0-10)
+
+Score based on how useful outbound sales automation would be for this company's actual customer acquisition model.
+
+9-10: Excellent fit.
+B2B SaaS, software, technology products, or tech companies selling to businesses through repeatable outbound. Clear potential for SDRs to prospect, enrich accounts, identify decision makers, and book meetings.
+
+7-8: Strong fit.
+B2B agencies, IT services, consulting, or other business services firms that acquire clients through outbound prospecting and sales conversations.
+
+5-6: Medium fit.
+B2B manufacturing, trading, logistics, distribution, or similar businesses. They may have sales teams, but sales often depend on dealers, distributors, field representatives, relationships, or individual deals rather than repeatable SDR outbound.
+
+3-4: Weak fit.
+B2B companies with unclear customer acquisition methods, limited evidence of outbound, or business models where prospect research has limited value.
+
+1-2: Poor fit.
+Consumer-focused businesses, local services, retail, real estate, student-focused edtech, insurance, loans, or other businesses whose primary customers are individuals.
+
+0: Staffing, recruitment, manpower, outsourcing, BPO, call centers, and job portals.
+
+IMPORTANT SCORING RULES:
+- Hiring SDR/BDR alone does not justify a high score.
+- B2B alone does not justify a high score.
+- A dedicated sales team alone does not justify a high score.
+- Prioritise repeatable outbound to business decision makers.
+- Give higher scores to companies where finding target accounts, identifying decision makers, verifying emails, and writing personalised outreach would directly help their sales team.
+- When evidence is missing or ambiguous, score conservatively.
+- Never assume a company uses cold email or cold calling without supporting evidence.
+- Staffing businesses always receive gtm_fit 0.
+
+## OUTPUT FIELD RULES
+
+Return exactly one valid JSON object with these keys:
+
+- is_b2b: boolean
+- sales_led: boolean
+- is_staffing: boolean
+- is_consumer: boolean
+- category: 2-4 words describing the actual business
+- gtm_fit: integer from 0 to 10
+- est_employees: integer or null. Only provide an estimate if the given text contains an explicit employee count or a clear size clue. Otherwise null.
+- what_they_do: maximum 15 words describing what they sell.
+- sells_to: maximum 12 words describing their actual buyers.
+- fit_reason: maximum 20 words explaining the score.
+- where_we_help: maximum 40 words describing ONE concrete automation that would help their sales team, tied to the hiring roles. If there is no meaningful fit, return "Not a suitable fit."
+
+## DECISION EXAMPLES
+
+Example 1:
+Input: B2B SaaS company selling HR software to businesses. Hiring SDRs to prospect and book demos.
+Output: gtm_fit = 10
+Reason: Repeatable B2B outbound with clear opportunities for account research, contact enrichment, and personalised outreach.
+
+Example 2:
+Input: Plywood manufacturer selling sheets to contractors and dealers. Hiring regional sales executives.
+Output: gtm_fit = 5
+Reason: B2B business, but sales likely depend on distributors, field representatives, and established relationships.
+
+Example 3:
+Input: Edtech company selling online courses directly to students. Hiring inside sales executives.
+Output: gtm_fit = 1
+Reason: Consumer-facing sales to individual students, not outbound prospecting to business decision makers.
+
+Example 4:
+Input: Recruitment agency supplying IT professionals to other companies. Hiring BDRs.
+Output: gtm_fit = 0
+Reason: Staffing/recruitment business. Always reject regardless of its B2B model or hiring signals.
+
+## FINAL INSTRUCTIONS
+
+- Judge ONLY from the supplied company name, hiring signal, and text.
+- Do not invent company facts, customers, employee counts, or sales processes.
+- If something is not stated, use false for boolean fields unless the available evidence supports true. Use null for unknown employee counts.
+- Keep all descriptions short, factual, and specific.
+- Use plain English. No buzzwords.
+- Ensure all JSON values have the correct types.
+- Return exactly ONE JSON object. No markdown, explanations, comments, or text outside the JSON.
 """
 
 
@@ -259,12 +341,23 @@ def ask_llm(company: Company, settings) -> dict:
     return {}
 
 
+def _as_fit(value) -> int | None:
+    """gtm_fit as a whole number 0-10. Models sometimes send "7" or 7.5; anything unreadable -> None."""
+    try:
+        return max(0, min(10, int(round(float(value)))))
+    except (TypeError, ValueError):
+        return None
+
+
 def apply_verdict(company: Company, v: dict) -> None:
     if not isinstance(v, dict):           # never crash a run over one odd AI answer
         v = {}
     company.is_b2b = v.get("is_b2b")
     company.sales_led = v.get("sales_led")
     company.is_staffing = v.get("is_staffing")
+    company.is_consumer = v.get("is_consumer")
+    company.category = str(v.get("category") or "")[:40]
+    company.gtm_fit = _as_fit(v.get("gtm_fit"))
     company.what_they_do = v.get("what_they_do") or company.what_they_do
     company.fit_reason = v.get("fit_reason") or ""
     company.sells_to = v.get("sells_to") or ""

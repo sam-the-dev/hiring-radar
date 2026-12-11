@@ -146,6 +146,7 @@ def to_row(c: Company) -> dict:
         "Key": c.key, "First seen": date.today().isoformat(), "Score": c.score, "Intent": c.intent,
         "Fit": c.fit, "Reach": c.reach, "Company": c.name, "Company LinkedIn": c.linkedin_url,
         "Website": c.website, "Size": c.size or "", "What they do": c.what_they_do,
+        "Category": c.category, "GTM fit": "" if c.gtm_fit is None else c.gtm_fit,
         "Source": ", ".join(sorted({j.source for j in c.jobs if j.source})) or "yc",
         "Sells to": c.sells_to, "Where I can help": c.where_we_help, "Signal": c.signal,
         "Newest post": c.newest_post, "Job links": "\n".join(j.url for j in c.jobs[:3]),
@@ -180,12 +181,17 @@ def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company,
         c.intent = scoring.intent_score(c)
         c.fit = scoring.fit_score(c, s.size_min, s.size_max)
         if c.is_staffing:
-            skipped.append((c, "staffing / posting for a client"))
+            skipped.append((c, "staffing / recruitment / BPO"))
+        elif c.is_consumer:
+            skipped.append((c, f"sells to consumers ({c.category})"))
+        elif c.gtm_fit is not None and c.gtm_fit < s.min_gtm_fit:
+            skipped.append((c, f"low GTM fit {c.gtm_fit}/10: {c.fit_reason}"))
         elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with perfect reach
             skipped.append((c, "low intent + fit"))
         else:
             keep.append(c)
-        log.info("  %-30s intent %2d  fit %2d  %s", c.name[:30], c.intent, c.fit, c.what_they_do[:50])
+        log.info("  %-30s gtm %s  intent %2d  fit %2d  %s", c.name[:30],
+                 "-" if c.gtm_fit is None else c.gtm_fit, c.intent, c.fit, c.what_they_do[:50])
     return find_people(keep, s, skipped), skipped, []
 
 

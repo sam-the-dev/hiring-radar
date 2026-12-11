@@ -96,7 +96,12 @@ persona_keywords:
   hr:          ["human resources", "hr head", "head of people", "people operations"]
 
 # Score = Intent (max 40) + Fit (max 40) + Reachability (max 20) = 0..100
-min_score: 50
+# Fit = AI's gtm_fit (0-10) x 3 + 10 if size is in range.
+min_score: 60
+# The AI rates each company 0-10 for "how much could a GTM engineer help them".
+# Below this number the company is skipped no matter what (6 = keeps agencies/IT services and up,
+# drops manufacturing/dealer businesses like the plywood one, consumer brands and staffing).
+min_gtm_fit: 6
 
 # AI models tried in order, written as provider/model. Free Groq models first, paid OpenAI last.
 # A step is skipped if its key is missing in .env. When a model hits its daily limit we use the next.

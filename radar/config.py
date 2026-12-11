@@ -128,7 +128,12 @@ class Settings:
 
     @property
     def min_score(self) -> int:
-        return int(self.raw.get("min_score", 50))
+        return int(self.raw.get("min_score", 60))
+
+    @property
+    def min_gtm_fit(self) -> int:
+        """Skip a company when the AI's gtm_fit (0-10) is below this, whatever its other points."""
+        return int(self.raw.get("min_gtm_fit", 6))
 
 
 def load(path: str = "config.yaml") -> Settings:

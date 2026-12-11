@@ -2,7 +2,7 @@
 
 Same structure GTM teams use for lead scoring:
   Intent        = are they actively spending on this problem right now?  (volume + recency of jobs)
-  Fit           = are they the kind of company we want?                   (B2B, sales-led, size)
+  Fit           = are they the kind of company we want?                   (AI's gtm_fit 0-10 x 3, + size)
   Reachability  = can we actually get to a decision maker?                (contacts found)
 Weights are a starting point. Once you have replies, raise what predicted replies, lower what didn't.
 """
@@ -28,7 +28,9 @@ def fit_score(c: Company, size_min: int, size_max: int) -> int:
         return yes if flag is True else yes // 2 if flag is None else 0
 
     size_pts = 5 if c.size is None else 10 if size_min <= c.size <= size_max else 0
-    return tri(c.is_b2b, 15) + tri(c.sales_led, 15) + size_pts
+    if c.gtm_fit is not None:        # the AI judged real fit: 0-10 -> 0-30 points
+        return c.gtm_fit * 3 + size_pts
+    return tri(c.is_b2b, 15) + tri(c.sales_led, 15) + size_pts   # old yes/no fallback
 
 
 def reach_score(c: Company) -> int:

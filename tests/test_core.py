@@ -228,7 +228,7 @@ class TestModelChain(unittest.TestCase):
         with mock.patch.object(self.q, "_openai_compatible",
                                lambda p, k, m, u: seen.setdefault("len", len(p)) and {}):
             self.q.ask_llm(self.company, self.settings)
-        self.assertLess(seen["len"], 6000)
+        self.assertLess(seen["len"], len(self.q.PROMPT) + self.q.MAX_TEXT_CHARS + 1500)
 
 
 class TestSearchAndMemory(unittest.TestCase):
@@ -676,3 +676,54 @@ class TestEndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGtmFit(unittest.TestCase):
+    """The AI's 0-10 gtm_fit drives Fit, and low fit / consumer / staffing get skipped."""
+
+    def setUp(self):
+        from radar import qualify, scoring
+        from radar.models import Company
+        self.q, self.sc, self.Company = qualify, scoring, Company
+
+    def test_fit_uses_gtm_fit(self):
+        c = self.Company("Plywood Co")
+        self.q.apply_verdict(c, {"is_b2b": True, "sales_led": True, "gtm_fit": "5", "category": "plywood maker"})
+        self.assertEqual(c.gtm_fit, 5)
+        self.assertEqual(self.sc.fit_score(c, 10, 500), 5 * 3 + 5)      # size unknown = 5
+        c.size = 50
+        self.assertEqual(self.sc.fit_score(c, 10, 500), 25)
+
+    def test_odd_gtm_values(self):
+        for raw, want in [(7.6, 8), ("x", None), (None, None), (15, 10), (-2, 0)]:
+            c = self.Company("A")
+            self.q.apply_verdict(c, {"gtm_fit": raw})
+            self.assertEqual(c.gtm_fit, want)
+
+    def test_no_gtm_fit_falls_back_to_yes_no(self):
+        c = self.Company("A", size=50)
+        self.q.apply_verdict(c, {"is_b2b": True, "sales_led": True})
+        self.assertEqual(self.sc.fit_score(c, 10, 500), 40)
+
+    def test_prompt_formats(self):
+        text = self.q.PROMPT.format(name="N", signal="SDR", text="T", offer="O")
+        self.assertIn("gtm_fit", text)
+
+    def test_skip_rules(self):
+        radar_cli = load_script("radar")
+        from radar.models import Job
+        s = SimpleNamespace(size_min=10, size_max=500, min_score=60, min_gtm_fit=6, raw={}, serper_key="")
+        verdicts = {"Plywood": {"is_b2b": True, "sales_led": True, "gtm_fit": 5},
+                    "Courses": {"is_consumer": True, "gtm_fit": 1, "category": "edtech"},
+                    "Staff": {"is_staffing": True, "gtm_fit": 0},
+                    "SaaS": {"is_b2b": True, "sales_led": True, "gtm_fit": 9}}
+        batch = [self.Company(n, jobs=[Job("SDR", "India", "u")]) for n in verdicts]
+        with mock.patch.object(radar_cli, "describe", lambda c, s: None), \
+             mock.patch("radar.qualify.ask_llm", lambda c, s: verdicts[c.name]), \
+             mock.patch.object(radar_cli, "find_people", lambda keep, s, skipped: keep):
+            leads, skipped, left = radar_cli.process(batch, s)
+        self.assertEqual([c.name for c in leads], ["SaaS"])
+        reasons = {c.name: why for c, why in skipped}
+        self.assertIn("low GTM fit 5/10", reasons["Plywood"])
+        self.assertIn("consumers", reasons["Courses"])
+        self.assertIn("staffing", reasons["Staff"])

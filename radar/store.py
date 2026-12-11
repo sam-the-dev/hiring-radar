@@ -27,8 +27,8 @@ log = logging.getLogger(__name__)
 
 # Column order = what you read left to right. Key stays in column A (hidden in the Sheet): it's the memory.
 COLUMNS = [
-    "Key", "First seen", "Status", "Score", "Company", "Website", "Company LinkedIn", "Size", "Source",
-    "What they do", "Sells to", "Where I can help", "Signal", "Newest post", "Job links",
+    "Key", "First seen", "Status", "Score", "GTM fit", "Company", "Website", "Company LinkedIn", "Size",
+    "Source", "Category", "What they do", "Sells to", "Where I can help", "Signal", "Newest post", "Job links",
     "Primary name", "Primary title", "Primary LinkedIn", "Backup name", "Backup title", "Backup LinkedIn",
     "Job poster name", "Job poster title", "Job poster LinkedIn",
     "Opener", "Find email", "Email", "Email for", "Email source", "Email confidence",
