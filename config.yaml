@@ -70,7 +70,7 @@ title_families:
 
 sources:
   linkedin: true             # LinkedIn jobs (no login). Main source.
-  ats: true                  # Lever / Greenhouse / Ashby via Google
+  ats: false                 # OFF (12-12): ~0 jobs in our cities for 10-24 Serper credits a run. Lever / Greenhouse / Ashby via Google
   yc: true                   # YC companies marked "hiring" in your location (no job titles, so a smaller intent score)
 
 # How to read LinkedIn jobs:
