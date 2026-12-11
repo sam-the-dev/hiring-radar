@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from ..http import get_json
 from ..models import Job
@@ -87,25 +87,35 @@ def fetch_ashby(slug: str) -> tuple[str, list[Job]]:
 FETCHERS = {"lever": fetch_lever, "greenhouse": fetch_greenhouse, "ashby": fetch_ashby}
 
 
-def collect(titles: list[str], region: str, serper_key: str, exclude: list[str]) -> list[tuple[dict, Job]]:
+TITLES_PER_QUERY = 4     # Google allows ~32 words per search, so we OR a few titles at a time
+
+
+def collect(titles: list[str], region: str, serper_key: str, exclude: list[str],
+            days: int | None = None) -> list[tuple[dict, Job]]:
     if not serper_key:
         log.info("ATS source skipped: no SERPER_API_KEY")
         return []
+    groups = [titles[i:i + TITLES_PER_QUERY] for i in range(0, len(titles), TITLES_PER_QUERY)]
     slugs: dict[str, set[str]] = {ats: set() for ats in ATS_PATTERNS}
     for ats, (sites, _) in ATS_PATTERNS.items():
         for site in sites:
-            for title in titles:
-                for r in google(f'site:{site} "{title}" {region}', serper_key, num=100):
+            for group in groups:
+                ors = " OR ".join(f'"{t}"' for t in group)
+                for r in google(f"site:{site} ({ors}) {region}", serper_key, num=100):
                     slug = extract_slug(ats, r.get("link", ""))
                     if slug and not any(x in slug for x in exclude):
                         slugs[ats].add(slug)
     log.info("  ATS companies discovered: %s", {k: len(v) for k, v in slugs.items()})
 
+    cutoff = (date.today() - timedelta(days=days)).isoformat() if days else ""
     out: list[tuple[dict, Job]] = []
     for ats, found in slugs.items():
         for slug in sorted(found):
             name, jobs = FETCHERS[ats](slug)
             for j in jobs:
+                if cutoff and j.posted and j.posted < cutoff:
+                    continue                                   # older than the window, same rule as LinkedIn
                 if title_matches(j.title, titles) and location_matches(j.location, region):
                     out.append(({"name": name, "linkedin_url": ""}, j))
+    log.info("  ATS jobs matching your titles: %d", len(out))
     return out

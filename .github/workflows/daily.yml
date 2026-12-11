@@ -1,4 +1,5 @@
-# Stage 1 every morning at 8:00 AM IST (02:30 UTC). Needs the Google Sheet (it is the dedupe memory).
+# Stage 1 every morning at 8:00 AM IST (02:30 UTC). Needs the Google Sheet: it holds the leads AND the memory
+# (hidden tabs _seen_jobs and _waiting), so this run and your laptop never repeat each other.
 name: Daily Hiring Radar
 on:
   schedule:
@@ -21,4 +22,6 @@ jobs:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           LLM_PROVIDER: groq
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          REQUIRE_SHEET: "1"     # never fall back to a CSV on GitHub (it would be thrown away)

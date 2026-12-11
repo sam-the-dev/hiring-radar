@@ -1,31 +1,41 @@
-"""Where leads live: a Google Sheet (if configured) or a local CSV. The store is also the MEMORY:
+"""Where leads live: a Google Sheet (if configured) or local CSV files. The store is also the MEMORY:
 a company whose Key is already stored is never added again, today or any later day.
 
-Both stores give the same 4 operations, so the rest of the code doesn't care which one is used:
-  keys()             -> Keys already stored, in Leads OR Skipped   (dedupe)
-  append(rows)       -> add new lead rows                    (stage 1)
+Both stores give the same operations, so the rest of the code doesn't care which one is used:
+  keys()             -> Keys already stored, in Leads OR Skipped   (company dedupe)
+  append(rows)       -> add new lead rows, right under the last one   (stage 1)
   skip(rows)         -> remember rejected companies so we never pay to re-check them
+  seen_jobs() / add_seen_jobs(d)   -> every job id ever fetched   (job dedupe, Apify + free mode)
+  pending() / set_pending(list)    -> companies waiting for the AI (free daily limit reached)
   rows_to_enrich()   -> rows with "Find email" ticked and no email yet   (stage 2)
   update(ref, data)  -> write email results back into a row  (stage 2)
+
+Keeping the job memory and waiting list in the Sheet (hidden tabs) means your laptop and the daily
+GitHub run share ONE memory.
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import os
 import time
+from datetime import date, timedelta
 
 log = logging.getLogger(__name__)
 
+# Column order = what you read left to right. Key stays in column A (hidden in the Sheet): it's the memory.
 COLUMNS = [
-    "Key", "First seen", "Score", "Intent", "Fit", "Reach", "Company", "Company LinkedIn", "Website",
-    "Size", "What they do", "Sells to", "Where I can help", "Signal", "Newest post", "Job links", "Why they fit",
+    "Key", "First seen", "Status", "Score", "Company", "Website", "Company LinkedIn", "Size", "Source",
+    "What they do", "Sells to", "Where I can help", "Signal", "Newest post", "Job links",
     "Primary name", "Primary title", "Primary LinkedIn", "Backup name", "Backup title", "Backup LinkedIn",
     "Job poster name", "Job poster title", "Job poster LinkedIn",
-    "Opener", "Find email", "Email", "Email for", "Email source", "Email confidence", "Status",
+    "Opener", "Find email", "Email", "Email for", "Email source", "Email confidence",
+    "Intent", "Fit", "Reach", "Why they fit",
 ]
 SKIPPED_COLUMNS = ["Key", "Date", "Company", "Score", "Reason"]   # low-score / staffing companies
+SEEN_KEEP_DAYS = 60          # forget job ids older than this (they're off LinkedIn by then)
 TICKED = {"true", "x", "yes", "y", "1"}
 
 
@@ -51,6 +61,41 @@ class CsvStore:
             w.writeheader()
             w.writerows(rows)
 
+    # ---- job memory + waiting list (files next to leads.csv) ----
+    def _side(self, name: str) -> str:
+        return os.path.join(os.path.dirname(self.path) or ".", name)
+
+    def seen_jobs(self) -> dict[str, str]:
+        try:
+            with open(self._side("seen_jobs.json"), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def add_seen_jobs(self, new: dict[str, str]) -> None:
+        if not new:
+            return
+        cutoff = (date.today() - timedelta(days=SEEN_KEEP_DAYS)).isoformat()
+        merged = {k: v for k, v in {**self.seen_jobs(), **new}.items() if v >= cutoff}
+        with open(self._side("seen_jobs.json"), "w", encoding="utf-8") as f:
+            json.dump(merged, f)
+
+    def pending(self) -> list[dict]:
+        try:
+            with open(self._side("pending.json"), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            return []
+
+    def set_pending(self, items: list[dict]) -> None:
+        path = self._side("pending.json")
+        if not items and not os.path.exists(path):
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False)
+
     def keys(self) -> set[str]:
         skipped = set()
         if os.path.exists(self.skipped_path):
@@ -59,7 +104,8 @@ class CsvStore:
         return {r["Key"] for r in self._read()} | skipped
 
     def append(self, rows: list[dict]) -> None:
-        self._write(self._read() + rows)
+        if rows:
+            self._write(self._read() + rows)      # old files with fewer columns get the new ones (blank)
 
     def skip(self, rows: list[dict]) -> None:
         new_file = not os.path.exists(self.skipped_path)
@@ -96,54 +142,137 @@ def _retry(fn, *args, **kwargs):
 
 class SheetStore:
     TAB = "Leads"
+    SKIPPED_TAB = "Skipped"
+    SEEN_TAB = "_seen_jobs"      # hidden: job id | first seen
+    WAITING_TAB = "_waiting"     # hidden: one company per row, as JSON
 
     def __init__(self, sheet_id: str, creds_file: str) -> None:
         import gspread
 
         self._gspread = gspread
-        self.book = gspread.service_account(filename=creds_file).open_by_key(sheet_id)
-        try:
-            self.ws = self.book.worksheet(self.TAB)
-        except gspread.WorksheetNotFound:
-            self.ws = self.book.add_worksheet(self.TAB, rows=5000, cols=len(COLUMNS))
-            self.ws.append_row(COLUMNS)
-            self._add_checkbox_column()
-        try:
-            self.skipped_ws = self.book.worksheet("Skipped")
-        except gspread.WorksheetNotFound:
-            self.skipped_ws = self.book.add_worksheet("Skipped", rows=5000, cols=len(SKIPPED_COLUMNS))
-            self.skipped_ws.append_row(SKIPPED_COLUMNS)
+        self.book = _retry(gspread.service_account(filename=creds_file).open_by_key, sheet_id)
+        self.ws = self._tab(self.TAB, COLUMNS)
+        self.skipped_ws = self._tab(self.SKIPPED_TAB, SKIPPED_COLUMNS)
+        self.seen_ws = self._tab(self.SEEN_TAB, ["Job id", "First seen"], hidden=True)
+        self.waiting_ws = self._tab(self.WAITING_TAB, ["Company JSON"], hidden=True)
+        self._tidy_leads()
 
-    def _add_checkbox_column(self) -> None:
-        """Turns the 'Find email' column into real tick-boxes."""
+    # ---------- setup ----------
+    def _tab(self, title: str, header: list[str], hidden: bool = False):
+        """Open a tab, creating it if missing. If its header is out of date (we added or moved columns),
+        move every existing row into the new layout, matching by column NAME. No more deleting tabs."""
+        try:
+            ws = _retry(self.book.worksheet, title)
+        except self._gspread.WorksheetNotFound:
+            ws = _retry(self.book.add_worksheet, title, rows=1000, cols=max(len(header), 5))
+            _retry(ws.update, [header], "A1")
+            if hidden:
+                _retry(self.book.batch_update, {"requests": [{"updateSheetProperties": {
+                    "properties": {"sheetId": ws.id, "hidden": True}, "fields": "hidden"}}]})
+            return ws
+        values = _retry(ws.get_all_values)
+        old_header = values[0] if values else []
+        if old_header[:len(header)] == header and len(old_header) <= len(header):
+            return ws
+        rows = [r for r in values[1:] if any(str(c).strip() for c in r)]       # also drops stray blank rows
+        moved = [[dict(zip(old_header, r)).get(col, "") for col in header] for r in rows]
+        log.info("Updating the '%s' tab to the new column layout (%d rows kept)", title, len(moved))
+        if ws.col_count < len(header):
+            _retry(ws.add_cols, len(header) - ws.col_count)
+        _retry(ws.batch_clear, ["A1:ZZ"])
+        _retry(ws.update, [header] + moved, "A1", value_input_option="USER_ENTERED")
+        if title == self.TAB:      # old tick-box rules sit on the old "Find email" column: clear them
+            _retry(self.book.batch_update, {"requests": [{"setDataValidation": {"range": {"sheetId": ws.id}}}]})
+        return ws
+
+    def _tidy_leads(self) -> None:
+        """Bold frozen header, hidden Key column, tick-boxes, a filter so you can sort by Score."""
+        sid, n = self.ws.id, len(COLUMNS)
+        rows = max(len(_retry(self.ws.col_values, 1)), 2)       # only rows that hold a lead
+        requests_ = [
+            {"updateSheetProperties": {"properties": {"sheetId": sid, "gridProperties": {"frozenRowCount": 1}},
+                                       "fields": "gridProperties.frozenRowCount"}},
+            {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": 1},
+                            "cell": {"userEnteredFormat": {"textFormat": {"bold": True},
+                                                           "backgroundColor": {"red": 0.91, "green": 0.94, "blue": 0.99}}},
+                            "fields": "userEnteredFormat(textFormat,backgroundColor)"}},
+            {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "COLUMNS",
+                                                     "startIndex": 0, "endIndex": 1},
+                                           "properties": {"hiddenByUser": True}, "fields": "hiddenByUser"}},
+            {"setBasicFilter": {"filter": {"range": {"sheetId": sid, "startRowIndex": 0,
+                                                     "startColumnIndex": 0, "endColumnIndex": n}}}},
+            self._checkbox_request(1, rows),
+        ]
+        try:
+            _retry(self.book.batch_update, {"requests": requests_})
+        except Exception as exc:  # noqa: BLE001 - looks only; never stop a run over formatting
+            log.warning("Could not tidy the sheet layout: %s", exc)
+
+    def _checkbox_request(self, first_row: int, last_row: int) -> dict:
         col = COLUMNS.index("Find email")
-        self.book.batch_update({"requests": [{"setDataValidation": {
-            "range": {"sheetId": self.ws.id, "startRowIndex": 1, "endRowIndex": 5000,
+        return {"setDataValidation": {
+            "range": {"sheetId": self.ws.id, "startRowIndex": first_row, "endRowIndex": last_row,
                       "startColumnIndex": col, "endColumnIndex": col + 1},
-            "rule": {"condition": {"type": "BOOLEAN"}, "strict": True},
-        }}]})
+            "rule": {"condition": {"type": "BOOLEAN"}, "strict": True}}}
 
-    def _write_after_last(self, ws, values: list[list], input_option: str) -> None:
-        """Write rows right under the last filled row of column A.
-        We don't use Google's 'append': the tick-box column counts as 'filled' down to row 5000,
-        so 'append' would put new leads at the very bottom of the sheet."""
+    def _write_after_last(self, ws, values: list[list], input_option: str) -> int:
+        """Write rows right under the last filled row of column A. Returns the first row number written."""
         start = len(_retry(ws.col_values, 1)) + 1
         end = start + len(values) - 1
         if end > ws.row_count:
             _retry(ws.add_rows, end - ws.row_count + 500)
         _retry(ws.update, values, f"A{start}", value_input_option=input_option)
+        return start
 
+    # ---------- leads + skipped ----------
     def keys(self) -> set[str]:
         return set(_retry(self.ws.col_values, 1)[1:]) | set(_retry(self.skipped_ws.col_values, 1)[1:])
 
     def append(self, rows: list[dict]) -> None:
-        if rows:
-            self._write_after_last(self.ws, [[r.get(c, "") for c in COLUMNS] for r in rows], "USER_ENTERED")
+        if not rows:
+            return
+        start = self._write_after_last(self.ws, [[r.get(c, "") for c in COLUMNS] for r in rows], "USER_ENTERED")
+        try:   # tick-boxes on the new rows too (the filter grows by itself)
+            _retry(self.book.batch_update, {"requests": [self._checkbox_request(start - 1, start - 1 + len(rows))]})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Could not add tick-boxes: %s", exc)
 
     def skip(self, rows: list[dict]) -> None:
         if rows:
             self._write_after_last(self.skipped_ws, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in rows], "RAW")
 
+    # ---------- job memory ----------
+    def seen_jobs(self) -> dict[str, str]:
+        values = _retry(self.seen_ws.get_all_values)[1:]
+        return {r[0]: (r[1] if len(r) > 1 else "") for r in values if r and r[0]}
+
+    def add_seen_jobs(self, new: dict[str, str]) -> None:
+        if not new:
+            return
+        self._write_after_last(self.seen_ws, [[k, v] for k, v in new.items()], "RAW")
+        if self.seen_ws.row_count > 40000:               # tidy up now and then: forget very old jobs
+            cutoff = (date.today() - timedelta(days=SEEN_KEEP_DAYS)).isoformat()
+            keep = [[k, v] for k, v in self.seen_jobs().items() if v >= cutoff]
+            _retry(self.seen_ws.batch_clear, ["A2:B"])
+            if keep:
+                _retry(self.seen_ws.update, keep, "A2", value_input_option="RAW")
+
+    # ---------- waiting list ----------
+    def pending(self) -> list[dict]:
+        out = []
+        for r in _retry(self.waiting_ws.get_all_values)[1:]:
+            try:
+                out.append(json.loads(r[0]))
+            except (IndexError, ValueError):
+                continue
+        return out
+
+    def set_pending(self, items: list[dict]) -> None:
+        _retry(self.waiting_ws.batch_clear, ["A2:A"])
+        if items:
+            self._write_after_last(self.waiting_ws, [[json.dumps(i, ensure_ascii=False)[:49000]] for i in items], "RAW")
+
+    # ---------- stage 2 ----------
     def rows_to_enrich(self) -> list[tuple[int, dict]]:
         records = _retry(self.ws.get_all_records, expected_headers=COLUMNS)
         return [(i + 2, r) for i, r in enumerate(records)          # +2: header row + 1-based rows
@@ -163,6 +292,8 @@ def open_store(settings):
             log.info("Using Google Sheet as the store")
             return store
         except Exception as exc:  # noqa: BLE001 - fall back to CSV rather than lose a run
+            if os.getenv("REQUIRE_SHEET"):            # GitHub runs: a CSV there would be thrown away, so stop
+                raise SystemExit(f"Google Sheet unavailable: {exc}")
             log.error("Google Sheet unavailable (%s). Falling back to CSV.", exc)
     log.info("Using CSV store: %s", settings.csv_path)
     return CsvStore(settings.csv_path)

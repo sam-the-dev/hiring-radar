@@ -23,6 +23,38 @@ from ..models import Job
 
 log = logging.getLogger(__name__)
 
+
+class LinkedInBlocked(Exception):
+    """LinkedIn showed a sign-in wall / security check instead of jobs. We stop the free mode for this
+    run instead of hammering it (which is what gets an IP blocked for longer)."""
+
+
+BLOCK_URL_HINTS = ("authwall", "/login", "/checkpoint", "/uas/", "challenge")
+BLOCK_TEXT_HINTS = ("security verification", "captcha", "verify you are human", "let's do a quick security check",
+                    "unusual activity", "join linkedin to see", "sign in to see")
+_BLOCKED = {"reason": ""}
+
+
+def blocked() -> str:
+    return _BLOCKED["reason"]
+
+
+def _check_blocked(resp, cards_found: bool) -> None:
+    """Only called when a page gave us NO jobs, so a normal page can never trip it.
+    LinkedIn's own bot-block code is HTTP 999."""
+    url = (getattr(resp, "url", "") or "").lower()
+    text = (getattr(resp, "text", "") or "")[:20000].lower()
+    reason = ""
+    if getattr(resp, "status_code", 200) == 999:
+        reason = "LinkedIn returned its bot-block code (999)"
+    elif any(h in url for h in BLOCK_URL_HINTS):
+        reason = "LinkedIn sent us to a sign-in / security page"
+    elif not cards_found and any(h in text for h in BLOCK_TEXT_HINTS):
+        reason = "LinkedIn showed a sign-in / captcha page"
+    if reason:
+        _BLOCKED["reason"] = reason
+        raise LinkedInBlocked(reason)
+
 SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
 LINKEDIN_CAP = 1000      # LinkedIn never returns results past offset ~1000
@@ -83,10 +115,14 @@ def search(title: str, location: str, days: int, max_results: int = LINKEDIN_CAP
         params = {"keywords": title, "location": location, "f_TPR": f"r{days * 86400}", "start": start,
                   "sortBy": "DD"}
         resp = polite_get(SEARCH_URL, params=params)
-        if resp is None or resp.status_code != 200:
+        if resp is None:
+            break
+        if resp.status_code != 200:
+            _check_blocked(resp, False)
             break
         cards = parse_cards(resp.text)
         if not cards:
+            _check_blocked(resp, False)
             break
         pages += 1
         new = [c for c in cards if (c["job_id"] or c["url"]) not in seen]
@@ -103,7 +139,13 @@ def collect(titles: list[str], location: str, days: int,
     seen_jobs: set[str] = set()
     out: list[tuple[dict, Job]] = []
     for title in titles:
-        for c in search(title, location, days, max_results, already_seen or frozenset()):
+        try:
+            found = search(title, location, days, max_results, already_seen or frozenset())
+        except LinkedInBlocked as exc:
+            log.error("  %s. Stopping the free LinkedIn mode for this run (keeping the %d jobs found so far). "
+                      "It usually clears in a few hours.", exc, len(out))
+            break
+        for c in found:
             jid = c["job_id"] or c["url"]
             if jid in seen_jobs:
                 continue
@@ -116,10 +158,16 @@ def collect(titles: list[str], location: str, days: int,
 
 def job_description(job_id: str, max_chars: int = 3500) -> str:
     """Full description + criteria (industry, seniority) for one job. Empty string on failure."""
-    if not job_id:
-        return ""
+    if not job_id or _BLOCKED["reason"]:
+        return ""                 # blocked: radar.py falls back to the company homepage instead
     resp = polite_get(DETAIL_URL.format(job_id=job_id), min_wait=1.5, max_wait=3.0)
-    if resp is None or resp.status_code != 200:
+    if resp is None:
+        return ""
+    if resp.status_code != 200 or "show-more-less-html" not in resp.text and "description__text" not in resp.text:
+        try:
+            _check_blocked(resp, False)
+        except LinkedInBlocked as exc:
+            log.error("  %s. Using company homepages for descriptions instead.", exc)
         return ""
     soup = BeautifulSoup(resp.text, "html.parser")
     criteria = " | ".join(_text(li) for li in soup.select(".description__job-criteria-item"))

@@ -44,7 +44,7 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
     found: list[tuple[dict, object]] = []
     if s.sources.get("linkedin"):
         mode = s.raw.get("linkedin_mode", "apify")
-        terms = s.search_terms
+        terms = s.search_terms_for(days)
         log.info("LinkedIn jobs via %s: %d titles as %d search(es) in %s, last %d day(s)%s", mode, len(s.titles),
                  len(terms), s.location, days, " (quick: 25 per search)" if quick else "")
         if len(terms) == 1 and len(s.titles) > 1:
@@ -69,7 +69,7 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
                                       already_seen=have)
     if s.sources.get("ats") and not quick:
         log.info("Lever / Greenhouse / Ashby")
-        found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies)
+        found += ats.collect(s.titles, s.location, s.serper_key, s.exclude_companies, days=days)
 
     # Never handle the same job twice, whichever mode fetched it before (Apify or free).
     today = date.today().isoformat()
@@ -124,6 +124,7 @@ def to_row(c: Company) -> dict:
         "Key": c.key, "First seen": date.today().isoformat(), "Score": c.score, "Intent": c.intent,
         "Fit": c.fit, "Reach": c.reach, "Company": c.name, "Company LinkedIn": c.linkedin_url,
         "Website": c.website, "Size": c.size or "", "What they do": c.what_they_do,
+        "Source": ", ".join(sorted({j.source for j in c.jobs if j.source})) or "yc",
         "Sells to": c.sells_to, "Where I can help": c.where_we_help, "Signal": c.signal,
         "Newest post": c.newest_post, "Job links": "\n".join(j.url for j in c.jobs[:3]),
         "Why they fit": c.fit_reason,
@@ -138,8 +139,6 @@ def to_row(c: Company) -> dict:
 
 
 BATCH = 20                                   # save to the sheet every 20 companies
-PENDING_FILE = "output/pending.json"
-SEEN_FILE = "output/seen_jobs.json"          # every job id fetched so far (Apify or free mode)
 
 
 def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company, str]], list[Company]]:
@@ -191,34 +190,19 @@ def save(store, leads: list[Company], skipped: list[tuple[Company, str]]) -> Non
                  "Reason": why} for c, why in skipped])
 
 
-def save_pending(parked: list[Company]) -> None:
-    if not parked and not os.path.exists(PENDING_FILE):
-        return
-    os.makedirs(os.path.dirname(PENDING_FILE), exist_ok=True)
-    data = [{"name": c.name, "linkedin_url": c.linkedin_url, "description": c.description,
-             "website": c.website, "size": c.size, "jobs": [asdict(j) for j in c.jobs],
-             "poster": asdict(c.poster) if c.poster else None} for c in parked]
-    with open(PENDING_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
+def to_pending(c: Company) -> dict:
+    return {"name": c.name, "linkedin_url": c.linkedin_url, "description": c.description[:3000],
+            "website": c.website, "size": c.size, "jobs": [asdict(j) for j in c.jobs],
+            "poster": asdict(c.poster) if c.poster else None}
 
 
-def load_pending() -> dict[str, Company]:
-    if not os.path.exists(PENDING_FILE):
-        return {}
-    try:
-        with open(PENDING_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    out = {}
-    for d in data:
-        c = Company(name=d["name"], linkedin_url=d.get("linkedin_url", ""), description=d.get("description", ""),
-                    website=d.get("website", ""), size=d.get("size"))
-        c.jobs = [Job(**j) for j in d.get("jobs", [])]
-        if d.get("poster"):
-            c.poster = Contact(**d["poster"])
-        out[c.key] = c
-    return out
+def from_pending(d: dict) -> Company:
+    c = Company(name=d["name"], linkedin_url=d.get("linkedin_url", ""), description=d.get("description", ""),
+                website=d.get("website", ""), size=d.get("size"))
+    c.jobs = [Job(**j) for j in d.get("jobs", [])]
+    if d.get("poster"):
+        c.poster = Contact(**d["poster"])
+    return c
 
 
 def main() -> int:
@@ -232,9 +216,10 @@ def main() -> int:
 
     # 1. Collect + dedupe against everything we've ever stored
     log.info("STEP 1/4  Collecting jobs")
-    seen_jobs = seen.load(SEEN_FILE)
+    seen_jobs = store.seen_jobs()                # every job id fetched before, by any run (Apify or free)
+    known_jobs = set(seen_jobs)
     companies = gather(s, days, quick=bool(a.max_companies), seen_jobs=seen_jobs)
-    waiting = load_pending()
+    waiting = {c.key: c for c in map(from_pending, store.pending())}
     for k, c in waiting.items():                 # companies parked last time because the AI ran out
         companies.setdefault(k, c)
     known = store.keys()
@@ -258,12 +243,12 @@ def main() -> int:
             parked = left + new[i + BATCH:]
             break
     if parked or not a.max_companies:            # test runs don't clear the waiting list
-        save_pending(parked)
+        store.set_pending([to_pending(c) for c in parked])
     if not a.max_companies:                      # test runs only look at a few companies: don't mark the rest as done
-        seen.save(seen_jobs, SEEN_FILE)
+        store.add_seen_jobs({k: v for k, v in seen_jobs.items() if k not in known_jobs})
     if parked:
-        log.warning("%d companies are waiting for the AI. They'll be checked first on your next run "
-                    "(saved in %s).", len(parked), PENDING_FILE)
+        log.warning("%d companies are waiting for the AI. They'll be checked first on your next run.",
+                    len(parked))
 
     log.info("Done in %.0fs. %d new leads, %d skipped, %d waiting. Serper credits used: %d",
              time.time() - started, total_leads, total_skipped, len(parked), CALLS["count"])

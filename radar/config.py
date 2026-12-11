@@ -77,8 +77,15 @@ class Settings:
     @property
     def search_terms(self) -> list[str]:
         """What we type into LinkedIn's search box. boolean_search -> one combined search."""
+        return self.search_terms_for(self.posted_within_days)
+
+    def search_terms_for(self, days: int) -> list[str]:
+        """boolean_search: true | false | auto. auto = one OR-search for short windows (daily runs),
+        one search per title for long ones (LinkedIn shows max ~1,000 jobs per search)."""
         titles = self.titles
-        if self.raw.get("boolean_search") and len(titles) > 1:
+        mode = self.raw.get("boolean_search", "auto")
+        use = (days <= 7) if str(mode).lower() == "auto" else bool(mode)
+        if use and len(titles) > 1:
             return [" OR ".join(f'"{t}"' for t in titles)]
         return titles
 

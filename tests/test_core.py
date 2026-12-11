@@ -302,6 +302,126 @@ class TestSearchAndMemory(unittest.TestCase):
         self.assertIn("1", asked["skip"])          # free mode was told to skip what Apify already fetched
 
 
+class FakeWS:
+    """Tiny in-memory stand-in for a gspread worksheet."""
+
+    def __init__(self, title, rows=None):
+        self.title, self.id, self.rows, self.row_count, self.col_count = title, hash(title) % 1000, rows or [], 1000, 40
+
+    def get_all_values(self):
+        return [list(r) for r in self.rows]
+
+    def col_values(self, n):
+        vals = [r[n - 1] if len(r) >= n else "" for r in self.rows]
+        while vals and not vals[-1]:
+            vals.pop()
+        return vals
+
+    def update(self, values, start, **kw):
+        row = int(start[1:]) - 1
+        while len(self.rows) < row + len(values):
+            self.rows.append([])
+        for i, v in enumerate(values):
+            self.rows[row + i] = list(v)
+
+    def batch_clear(self, ranges):
+        first = int("".join(ch for ch in ranges[0].split(":")[0] if ch.isdigit()) or 1) - 1
+        self.rows = self.rows[:first]
+
+    def add_rows(self, n):
+        self.row_count += n
+
+    def add_cols(self, n):
+        self.col_count += n
+
+    def get_all_records(self, expected_headers=None):
+        head = self.rows[0]
+        return [dict(zip(head, r)) for r in self.rows[1:]]
+
+
+class FakeBook:
+    def __init__(self, tabs):
+        self.tabs, self.requests = tabs, []
+
+    def worksheet(self, title):
+        import gspread
+        if title not in self.tabs:
+            raise gspread.WorksheetNotFound(title)
+        return self.tabs[title]
+
+    def add_worksheet(self, title, rows, cols):
+        self.tabs[title] = FakeWS(title)
+        return self.tabs[title]
+
+    def batch_update(self, body):
+        self.requests += body["requests"]
+
+
+class TestSheetStore(unittest.TestCase):
+    def _open(self, book):
+        from radar import store as st
+        fake_gs = SimpleNamespace(service_account=lambda filename: SimpleNamespace(open_by_key=lambda k: book),
+                                  WorksheetNotFound=__import__("gspread").WorksheetNotFound)
+        with mock.patch.dict(sys.modules, {"gspread": fake_gs}):
+            return st.SheetStore("id", "creds.json")
+
+    def test_old_layout_is_moved_not_deleted(self):
+        from radar.store import COLUMNS
+        old_header = ["Key", "First seen", "Score", "Company", "Find email", "Email"]
+        leads = FakeWS("Leads", [old_header, ["acme", "2026-12-10", "80", "Acme", "TRUE", ""],
+                                 [], ["beta", "2026-12-10", "60", "Beta", "FALSE", "b@beta.com"]])
+        book = FakeBook({"Leads": leads})
+        store = self._open(book)
+        rows = leads.get_all_values()
+        self.assertEqual(rows[0], COLUMNS)
+        recs = [dict(zip(COLUMNS, r)) for r in rows[1:]]
+        self.assertEqual([r["Company"] for r in recs], ["Acme", "Beta"])          # blank row gone, data kept
+        self.assertEqual(recs[1]["Email"], "b@beta.com")
+        self.assertEqual(recs[0]["Find email"], "TRUE")
+        self.assertIn("_seen_jobs", book.tabs)
+        store.append([{"Key": "gamma", "Company": "Gamma"}])
+        self.assertEqual(leads.get_all_values()[3][COLUMNS.index("Company")], "Gamma")   # right under the last
+        self.assertEqual(store.keys(), {"acme", "beta", "gamma"})
+
+    def test_job_memory_and_waiting_list(self):
+        book = FakeBook({})
+        store = self._open(book)
+        store.add_seen_jobs({"1": "2026-12-10", "2": "2026-12-11"})
+        self.assertEqual(store.seen_jobs(), {"1": "2026-12-10", "2": "2026-12-11"})
+        store.set_pending([{"name": "Acme", "jobs": []}])
+        self.assertEqual(store.pending(), [{"name": "Acme", "jobs": []}])
+        store.set_pending([])
+        self.assertEqual(store.pending(), [])
+
+
+class TestBlocks(unittest.TestCase):
+    def setUp(self):
+        linkedin._BLOCKED["reason"] = ""
+
+    tearDown = setUp
+
+    def test_signin_wall_stops_free_mode(self):
+        wall = SimpleNamespace(status_code=200, url="https://www.linkedin.com/authwall?x", text="<html>Sign in</html>")
+        with mock.patch.object(linkedin, "polite_get", lambda *a, **kw: wall):
+            got = linkedin.collect(["SDR", "BDR"], "India", 1)
+        self.assertEqual(got, [])
+        self.assertTrue(linkedin.blocked())
+        self.assertEqual(linkedin.job_description("123"), "")        # no more LinkedIn calls this run
+
+    def test_normal_empty_page_is_not_a_block(self):
+        empty = SimpleNamespace(status_code=200, url="https://www.linkedin.com/jobs-guest/x", text="")
+        with mock.patch.object(linkedin, "polite_get", lambda *a, **kw: empty):
+            linkedin.collect(["SDR"], "India", 1)
+        self.assertEqual(linkedin.blocked(), "")
+
+    def test_ats_ors_titles_into_few_searches(self):
+        queries = []
+        with mock.patch.object(ats, "google", lambda q, k, num=100: queries.append(q) or []):
+            ats.collect(["A", "B", "C", "D", "E"], "India", "key", [])
+        self.assertEqual(len(queries), 4 * 2)        # 4 job-board sites x 2 groups of titles
+        self.assertIn('("A" OR "B" OR "C" OR "D")', queries[0])
+
+
 class TestNames(unittest.TestCase):
     def test_strips_stray_quotes(self):
         self.assertEqual(contacts.parse_linkedin_title("'Sudarshan Rai - Chief Executive Officer - Pharmizza | LinkedIn"),
@@ -388,14 +508,13 @@ class TestEndToEnd(unittest.TestCase):
             enrich_cli = load_script("enrich")
             patches = [
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
-                mock.patch.object(radar_cli, "PENDING_FILE", os.path.join(tmp, "pending.json")),
-                mock.patch.object(radar_cli, "SEEN_FILE", os.path.join(tmp, "seen.json")),
                 mock.patch.object(enrich_cli, "open_store", lambda s: store),
                 mock.patch("radar.sources.linkedin.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.sources.linkedin.job_description", lambda jid: "B2B SaaS hiring SDRs"),
                 mock.patch("radar.qualify.ask_llm", lambda c, s: verdicts.get(c.name, {})),
                 mock.patch("radar.sources.ats.google", fake_google),
+                mock.patch("radar.sources.yc.get_json", lambda url: []),
                 mock.patch("radar.qualify.google", fake_google),
                 mock.patch("radar.contacts.google", fake_google),
                 mock.patch("radar.emails.google", fake_google),
@@ -450,12 +569,11 @@ class TestEndToEnd(unittest.TestCase):
             pending = os.path.join(tmp, "pending.json")
             patches = [
                 mock.patch.object(radar_cli, "open_store", lambda s: store),
-                mock.patch.object(radar_cli, "PENDING_FILE", pending),
-                mock.patch.object(radar_cli, "SEEN_FILE", os.path.join(tmp, "seen.json")),
                 mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)),
                 mock.patch("radar.qualify.ask_llm", fake_llm),
                 mock.patch("radar.qualify.out_of_quota", lambda: quota["left"] <= 0 and quota.get("tried", False)),
                 mock.patch("radar.sources.ats.google", fake_google),
+                mock.patch("radar.sources.yc.get_json", lambda url: []),
                 mock.patch("radar.contacts.google", fake_google),
                 mock.patch.dict(os.environ, {"SERPER_API_KEY": "k", "GROQ_API_KEY": "k"}),
                 mock.patch.object(sys, "argv", ["radar.py", "--config", os.path.join(ROOT, "config.yaml")]),

@@ -6,10 +6,11 @@ posted_within_days: 30       # first run: 30 to backfill. Daily runs: 1 or 2.
 # Which job-title families to search. Each family = lookalike titles that mean the same job.
 search_families: [SDR]
 
-# true = ONE LinkedIn search for all titles: "SDR" OR "BDR" OR "Sales Development Representative" ...
-#        Faster, and a job matching 2 titles is fetched (and paid for on Apify) only once.
-#        Note: LinkedIn shows max ~1,000 jobs per search, so for a big 30-day backfill use false.
-boolean_search: true
+# ONE LinkedIn search for all titles: "SDR" OR "BDR" OR "Sales Development Representative" ...
+# Faster, and a job matching 2 titles is fetched (and paid for on Apify) only once.
+# LinkedIn shows max ~1,000 jobs per search, so "auto" uses one search per title for long backfills (> 7 days)
+# and one OR-search for daily runs. true / false force it.
+boolean_search: auto
 
 # If Apify can't run (credits used up, token missing, Apify down), use the free LinkedIn mode instead.
 linkedin_fallback: guest     # guest | none
@@ -44,14 +45,14 @@ title_families:
 sources:
   linkedin: true             # LinkedIn jobs (no login). Main source.
   ats: true                  # Lever / Greenhouse / Ashby via Google
-  yc: false                  # YC "hiring" list. Has no job titles, so off by default.
+  yc: true                   # YC companies marked "hiring" in your location (no job titles, so a smaller intent score)
 
 # How to read LinkedIn jobs:
 #   apify  = fast (parallel, Apify's proxies), ~$1 per 1,000 jobs. Needs APIFY_TOKEN in .env.
 #   guest  = free, calls LinkedIn's public pages directly with 2-4s waits (slow: up to an hour for a backfill).
 linkedin_mode: apify
 apify_actor: curious_coder/linkedin-jobs-scraper   # also works: leadharbor/..., fetch_cat/linkedin-jobs-scraper
-apify_max_per_title: 300     # cost cap: at most this many jobs per title (~$2 per 1,000 jobs). Remove for "everything".
+# apify_max_per_title: 300   # optional cost cap per search. Off = everything; when Apify credit runs out the free mode takes over.
 apify_company_details: true   # company size, website, description per job (slower run; check actor pricing)
 
 # Companies to always skip (job aggregators, staffing firms posting for clients). Lowercase.
