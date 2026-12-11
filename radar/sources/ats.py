@@ -105,7 +105,7 @@ def collect(titles: list[str], region, serper_key: str, exclude: list[str],
             for group in groups:
                 ors = " OR ".join(f'"{t}"' for t in group)
                 where = country or (region if isinstance(region, str) else "")
-                for r in google(f"site:{site} ({ors}) {where}".strip(), serper_key, num=100):
+                for r in google(f"site:{site} ({ors}) {where}".strip(), serper_key, num=30):   # up to 3 pages
                     slug = extract_slug(ats, r.get("link", ""))
                     if slug and not any(x in slug for x in exclude):
                         slugs[ats].add(slug)

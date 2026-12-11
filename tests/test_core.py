@@ -747,3 +747,43 @@ class TestPosted(unittest.TestCase):
             st.append([{"Key": "a", "Company": "A", "Newest post": date.today().isoformat()}])
             with open(os.path.join(tmp, "leads.csv"), newline="", encoding="utf-8") as f:
                 self.assertEqual(next(csv.DictReader(f))["Posted"], "today")
+
+
+class TestApiQuirks(unittest.TestCase):
+    """OpenAI GPT-6 refuses temperature; Serper refuses num>10. Neither may kill a run."""
+
+    def test_openai_rejected_setting_retries_not_skipped(self):
+        from radar import qualify
+        sent = []
+
+        def fake_post(url, timeout, headers, json):
+            sent.append(json)
+            if "temperature" in json or len(sent) == 1:
+                return SimpleNamespace(status_code=400, text='{"error":{"message":"Unsupported parameter: '
+                                       "'temperature' is not supported with this model.\"}}",
+                                       raise_for_status=lambda: None)
+            return SimpleNamespace(status_code=200, text="ok", raise_for_status=lambda: None,
+                                   json=lambda: {"choices": [{"message": {"content": '{"gtm_fit": 8}'}}]})
+        with mock.patch.object(qualify.SESSION, "post", fake_post):
+            got = qualify._openai_compatible("p", "k", "gpt-6-luna", qualify.PROVIDERS["openai"])
+        self.assertEqual(got, {"gtm_fit": 8})
+        self.assertNotIn("temperature", sent[0])           # never sent to OpenAI in the first place
+
+    def test_model_missing(self):
+        from radar.qualify import _model_missing
+        self.assertTrue(_model_missing('{"error":{"code":"model_not_found"}}'))
+        self.assertFalse(_model_missing("'temperature' is not supported with this model"))
+
+    def test_serper_pages_of_ten(self):
+        from radar import search
+        bodies = []
+
+        def fake_post(url, headers, json, timeout):
+            bodies.append(json)
+            n = 10 if json.get("page", 1) < 3 else 4
+            return SimpleNamespace(status_code=200, text="", json=lambda: {"organic": [{"link": "x"}] * n})
+        with mock.patch.object(search.SESSION, "post", fake_post):
+            got = search.google("q", "k", num=30)
+        self.assertEqual(len(got), 24)
+        self.assertTrue(all(b["num"] == 10 for b in bodies))
+        self.assertEqual([b.get("page", 1) for b in bodies], [1, 2, 3])

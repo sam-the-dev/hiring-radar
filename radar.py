@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import sys
+from collections import Counter
 import time
 from dataclasses import asdict
 from datetime import date
@@ -84,9 +85,12 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
     # unrelated jobs. Keep only jobs whose TITLE contains one of your titles.
     if s.raw.get("title_must_match", True):
         before = len(found)
+        dropped = Counter(j.title.strip() for i, j in found if not ats.title_matches(j.title, s.titles))
         found = [(i, j) for i, j in found if ats.title_matches(j.title, s.titles)]
-        if before - len(found):
+        if dropped:
             log.info("  %d of %d jobs dropped: title doesn't contain any of your job titles", before - len(found), before)
+            log.info("  Most common dropped titles: %s",
+                     ", ".join(f"{t} ({n})" for t, n in dropped.most_common(8)))
 
     # Never handle the same job twice, whichever mode fetched it before (Apify or free).
     today = date.today().isoformat()

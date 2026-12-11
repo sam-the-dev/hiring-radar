@@ -196,24 +196,36 @@ def _gemini(prompt: str, key: str, model: str) -> dict:
     return _parse_json(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
 
 
+def _model_missing(body: str) -> bool:
+    """True only when the provider says the MODEL itself doesn't exist (not just a rejected setting)."""
+    b = (body or "").lower()
+    return "model_not_found" in b or "does not exist" in b or "model not found" in b or "decommissioned" in b
+
+
 def _openai_compatible(prompt: str, key: str, model: str, base_url: str) -> dict:
     """Groq, OpenAI and OpenRouter all speak the same chat format, so one function serves all three."""
     messages = [{"role": "user", "content": prompt}]
-    extras = {}
-    if "gpt-oss" in model or base_url == PROVIDERS["openai"]:
+    extras, temp = {}, {"temperature": 0.1}
+    if base_url == PROVIDERS["openai"]:
+        extras, temp = {"reasoning_effort": "low"}, {}   # GPT-6 rejects temperature when it "thinks" at all
+    elif "gpt-oss" in model:
         extras = {"reasoning_effort": "low"}       # less "thinking" = fewer tokens = cheaper / longer free quota
     elif "qwen" in model:
         extras = {"reasoning_format": "hidden"}
     attempts = [   # if a model rejects a setting (HTTP 400), try again with fewer settings
-        {"model": model, "temperature": 0.1, "response_format": {"type": "json_object"}, "messages": messages, **extras},
+        {"model": model, "response_format": {"type": "json_object"}, "messages": messages, **temp, **extras},
+        {"model": model, "response_format": {"type": "json_object"}, "messages": messages, **extras},
         {"model": model, "response_format": {"type": "json_object"}, "messages": messages},
         {"model": model, "messages": messages},
     ]
     for body in attempts:
         resp = SESSION.post(f"{base_url}/chat/completions", timeout=60,
                             headers={"Authorization": f"Bearer {key}"}, json=body)
-        if resp.status_code != 400 or "model" in resp.text.lower()[:300] and "not" in resp.text.lower()[:300]:
+        if resp.status_code != 400 or _model_missing(resp.text):
             break
+        log.debug("  %s rejected a setting, retrying with fewer: %s", model, resp.text[:200])
+    if resp.status_code >= 400:
+        log.warning("  %s said HTTP %s: %s", model, resp.status_code, resp.text[:300])
     resp.raise_for_status()
     return _parse_json(resp.json()["choices"][0]["message"]["content"])
 
@@ -321,7 +333,7 @@ def ask_llm(company: Company, settings) -> dict:
                     _EXHAUSTED.add(step)
                     log.warning("  AI model %s used up its daily limit. Switching to the next one.", step)
                     break
-                if code in (400, 404) and "model" in body:
+                if code == 404 or (code == 400 and _model_missing(body)):
                     _EXHAUSTED.add(step)   # model renamed/retired: skip it
                     log.warning("  AI model %s is not available (%s). Skipping it.", step, code)
                     break
