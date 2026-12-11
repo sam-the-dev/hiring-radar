@@ -151,6 +151,19 @@ class CsvStore:
     def replace_leads(self, rows: list[dict]) -> None:
         self._write(rows)
 
+    def all_skipped(self) -> list[dict]:
+        if not os.path.exists(self.skipped_path):
+            return []
+        with open(self.skipped_path, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+
+    def remove_skipped(self, keys: set[str]) -> None:
+        keep = [r for r in self.all_skipped() if r.get("Key") not in keys]
+        with open(self.skipped_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=SKIPPED_COLUMNS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(keep)
+
     def rows_to_enrich(self) -> list[tuple[int, dict]]:
         return [(i, r) for i, r in enumerate(self._read()) if is_ticked(r.get("Find email")) and not r.get("Email")]
 
@@ -332,6 +345,22 @@ class SheetStore:
                 self._checkbox_request(1, len(rows) + 1)]})
         except Exception as exc:  # noqa: BLE001
             log.warning("Could not reset tick-boxes: %s", exc)
+
+    def all_skipped(self) -> list[dict]:
+        values = _retry(self.skipped_ws.get_all_values)
+        if not values:
+            return []
+        return [dict(zip(values[0], r)) for r in values[1:] if any(str(c).strip() for c in r)]
+
+    def remove_skipped(self, keys: set[str]) -> None:
+        """Take companies OUT of the Skipped tab (so they can be checked again)."""
+        if not keys:
+            return
+        keep = [r for r in self.all_skipped() if r.get("Key") not in keys]
+        _retry(self.skipped_ws.batch_clear, ["A2:ZZ"])
+        if keep:
+            _retry(self.skipped_ws.update, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in keep], "A2",
+                   value_input_option="RAW")
 
     # ---------- stage 2 ----------
     def rows_to_enrich(self) -> list[tuple[int, dict]]:

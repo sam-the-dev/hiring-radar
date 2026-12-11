@@ -10,6 +10,13 @@ For each one:
   4. New Fit and Score (Intent and Reach stay as they were).
      Staffing / consumer / GTM fit below min_gtm_fit / score below min_score -> moved to the Skipped tab.
      Everyone else stays in Leads, with the new columns filled in.
+
+    python recheck.py --restore
+
+First brings back every company the last recheck skipped ONLY for "job title not in your list"
+(from the backup files in output/), then rechecks them with your current titles. Use it after adding
+titles back to config.yaml.
+
 Before changing anything it saves a backup of the whole Leads tab to output/leads_backup_<time>.csv.
 Nothing is written until every row is checked, so stopping half-way (Ctrl+C) changes nothing.
 """
@@ -123,9 +130,29 @@ def backup(rows: list[dict]) -> str:
     return path
 
 
+TITLE_SKIP = "job title not in your list"
+
+
+def restore_title_skips(store, rows: list[dict]) -> tuple[list[dict], set[str]]:
+    """Rows to add back to Leads (from backups, newest first) + their keys to take out of Skipped."""
+    want = {r.get("Key") for r in store.all_skipped() if str(r.get("Reason", "")).startswith(TITLE_SKIP)}
+    have = {r.get("Key") for r in rows}
+    found: dict[str, dict] = {}
+    for path in sorted(glob.glob(os.path.join("output", "leads_backup_*.csv")), reverse=True):
+        with open(path, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                k = r.get("Key")
+                if k in want and k not in have and k not in found:
+                    found[k] = r
+    log.info("%d companies were skipped only for their job title; %d found in your backups", len(want), len(found))
+    return list(found.values()), set(found)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Recheck old leads with the new AI fit check.")
     p.add_argument("--config", default="config.yaml")
+    p.add_argument("--restore", action="store_true",
+                   help="First bring back companies skipped only for their job title, then recheck them")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
@@ -134,11 +161,16 @@ def main() -> int:
     store = open_store(s)
 
     rows = store.all_leads()
+    backup_path = backup(rows)                 # the sheet exactly as it is now, before any change
+    restored_keys: set[str] = set()
+    if a.restore:
+        restored, restored_keys = restore_title_skips(store, rows)
+        rows += restored
     old = [r for r in rows if not str(r.get("GTM fit", "")).strip()]
     log.info("%d leads in your sheet, %d were scored the old way and will be rechecked", len(rows), len(old))
     if not old:
         return 0
-    log.info("Backup of the Leads tab saved to %s", backup(rows))
+    log.info("Backup of the Leads tab saved to %s", backup_path)
     descriptions = load_apify_descriptions()
     log.info("%d job descriptions found in your saved Apify downloads", len(descriptions))
 
@@ -166,6 +198,7 @@ def main() -> int:
         return 1
 
     store.replace_leads(kept)
+    store.remove_skipped(restored_keys)        # taken out first, then re-added below if they fail again
     store.skip(skipped)
     log.info("Done. %d rechecked: %d kept, %d moved to Skipped. Leads tab now has %d rows.",
              checked, checked - len(skipped), len(skipped), len(kept))

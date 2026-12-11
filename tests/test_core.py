@@ -841,3 +841,39 @@ class TestRecheck(unittest.TestCase):
                 reasons = {r["Key"]: r["Reason"] for r in csv.DictReader(f)}
             self.assertIn("low GTM fit 5/10", reasons["plywood"])
             self.assertIn("job title not in your list", reasons["voice"])
+
+
+class TestRestore(unittest.TestCase):
+    def test_restore_title_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CsvStore(os.path.join(tmp, "leads.csv"))
+            store.append([{"Key": "keep", "Company": "Keep", "GTM fit": "9"}])
+            store.skip([{"Key": "appwrk", "Company": "APPWRK", "Reason": "job title not in your list (BDE)"},
+                        {"Key": "big", "Company": "Big", "Reason": "size 5000 outside 10-500"}])
+            os.makedirs(os.path.join(tmp, "output"))
+            with open(os.path.join(tmp, "output", "leads_backup_20261212_043000.csv"), "w", newline="",
+                      encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=["Key", "Company", "Signal", "Intent", "Reach", "Size", "Email"])
+                w.writeheader()
+                w.writerow({"Key": "appwrk", "Company": "APPWRK", "Signal": "Hiring 1: Business Development Executive",
+                            "Intent": "20", "Reach": "20", "Size": "100", "Email": "x@appwrk.com"})
+            rc = load_script("recheck")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                s = SimpleNamespace(titles=["Business Development Executive"], size_min=10, size_max=500,
+                                    min_gtm_fit=6, min_score=55)
+                with mock.patch.object(rc, "open_store", lambda s: store), \
+                     mock.patch.object(rc.config, "load", lambda p: s), \
+                     mock.patch("radar.qualify.ask_llm", lambda c, s: {"gtm_fit": 9, "is_b2b": True}), \
+                     mock.patch("radar.qualify.out_of_quota", lambda: False), \
+                     mock.patch("radar.qualify.describe", lambda c, s: None), \
+                     mock.patch.object(sys, "argv", ["recheck.py", "--restore"]):
+                    self.assertEqual(rc.main(), 0)
+            finally:
+                os.chdir(cwd)
+            leads = {r["Key"]: r for r in store.all_leads()}
+            self.assertEqual(set(leads), {"keep", "appwrk"})
+            self.assertEqual(leads["appwrk"]["Email"], "x@appwrk.com")
+            self.assertEqual(leads["appwrk"]["GTM fit"], "9")
+            self.assertEqual([r["Key"] for r in store.all_skipped()], ["big"])
