@@ -28,12 +28,42 @@ log = logging.getLogger(__name__)
 # Column order = what you read left to right. Key stays in column A (hidden in the Sheet): it's the memory.
 COLUMNS = [
     "Key", "First seen", "Status", "Score", "GTM fit", "Company", "Website", "Company LinkedIn", "Size",
-    "Source", "Category", "What they do", "Sells to", "Where I can help", "Signal", "Newest post", "Job links",
+    "Source", "Category", "What they do", "Sells to", "Where I can help", "Signal", "Posted", "Newest post", "Job links",
     "Primary name", "Primary title", "Primary LinkedIn", "Backup name", "Backup title", "Backup LinkedIn",
     "Job poster name", "Job poster title", "Job poster LinkedIn",
     "Opener", "Find email", "Email", "Email for", "Email source", "Email confidence",
     "Intent", "Fit", "Reach", "Why they fit",
 ]
+# "Posted" = how long ago the newest job went up ("3 days ago"). In the Sheet it's a formula, so it
+# stays correct every day. It finds the "Newest post" cell of its own row by the header name,
+# so it keeps working even if columns move.
+POSTED_FORMULA = (
+    '=LET(d,INDIRECT(ADDRESS(ROW(),MATCH("Newest post",$1:$1,0))),IF(d="","",'
+    'LET(n,INT(TODAY()-IFERROR(DATEVALUE(d),d)),'
+    'IF(n<=0,"today",IF(n=1,"1 day ago",IF(n<30,n&" days ago",IF(n<60,"1 month ago",'
+    'IF(n<365,INT(n/30)&" months ago",IF(n<730,"1 year ago",INT(n/365)&" years ago")))))))))'
+)
+
+
+def posted_ago(newest: str, today: date | None = None) -> str:
+    """Same as the Sheet formula, for the CSV file: '2026-12-10' -> '2 days ago'."""
+    try:
+        n = ((today or date.today()) - date.fromisoformat(str(newest)[:10])).days
+    except ValueError:
+        return ""
+    if n <= 0:
+        return "today"
+    if n == 1:
+        return "1 day ago"
+    if n < 30:
+        return f"{n} days ago"
+    if n < 60:
+        return "1 month ago"
+    if n < 365:
+        return f"{n // 30} months ago"
+    return "1 year ago" if n < 730 else f"{n // 365} years ago"
+
+
 SKIPPED_COLUMNS = ["Key", "Date", "Company", "Score", "Reason"]   # low-score / staffing companies
 SEEN_KEEP_DAYS = 60          # forget job ids older than this (they're off LinkedIn by then)
 TICKED = {"true", "x", "yes", "y", "1"}
@@ -59,7 +89,7 @@ class CsvStore:
         with open(self.path, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=COLUMNS, extrasaction="ignore")
             w.writeheader()
-            w.writerows(rows)
+            w.writerows({**r, "Posted": posted_ago(r.get("Newest post", ""))} for r in rows)
 
     # ---- job memory + waiting list (files next to leads.csv) ----
     def _side(self, name: str) -> str:
@@ -175,7 +205,8 @@ class SheetStore:
         if old_header[:len(header)] == header and len(old_header) <= len(header):
             return ws
         rows = [r for r in values[1:] if any(str(c).strip() for c in r)]       # also drops stray blank rows
-        moved = [[dict(zip(old_header, r)).get(col, "") for col in header] for r in rows]
+        moved = [[POSTED_FORMULA if col == "Posted" else dict(zip(old_header, r)).get(col, "") for col in header]
+                 for r in rows]
         log.info("Updating the '%s' tab to the new column layout (%d rows kept)", title, len(moved))
         if ws.col_count < len(header):
             _retry(ws.add_cols, len(header) - ws.col_count)
@@ -231,7 +262,8 @@ class SheetStore:
     def append(self, rows: list[dict]) -> None:
         if not rows:
             return
-        start = self._write_after_last(self.ws, [[r.get(c, "") for c in COLUMNS] for r in rows], "USER_ENTERED")
+        values = [[POSTED_FORMULA if c == "Posted" else r.get(c, "") for c in COLUMNS] for r in rows]
+        start = self._write_after_last(self.ws, values, "USER_ENTERED")
         try:   # tick-boxes on the new rows too (the filter grows by itself)
             _retry(self.book.batch_update, {"requests": [self._checkbox_request(start - 1, start - 1 + len(rows))]})
         except Exception as exc:  # noqa: BLE001

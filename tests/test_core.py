@@ -378,9 +378,11 @@ class TestSheetStore(unittest.TestCase):
         self.assertEqual([r["Company"] for r in recs], ["Acme", "Beta"])          # blank row gone, data kept
         self.assertEqual(recs[1]["Email"], "b@beta.com")
         self.assertEqual(recs[0]["Find email"], "TRUE")
+        self.assertTrue(recs[0]["Posted"].startswith("=LET("))                    # old rows get the formula too
         self.assertIn("_seen_jobs", book.tabs)
         store.append([{"Key": "gamma", "Company": "Gamma"}])
         self.assertEqual(leads.get_all_values()[3][COLUMNS.index("Company")], "Gamma")   # right under the last
+        self.assertTrue(leads.get_all_values()[3][COLUMNS.index("Posted")].startswith("=LET("))
         self.assertEqual(store.keys(), {"acme", "beta", "gamma"})
 
     def test_job_memory_and_waiting_list(self):
@@ -727,3 +729,21 @@ class TestGtmFit(unittest.TestCase):
         self.assertIn("low GTM fit 5/10", reasons["Plywood"])
         self.assertIn("consumers", reasons["Courses"])
         self.assertIn("staffing", reasons["Staff"])
+
+
+class TestPosted(unittest.TestCase):
+    def test_ago_text(self):
+        from radar.store import posted_ago
+        t = date(2026, 12, 12)
+        cases = {"2026-12-12": "today", "2026-12-11": "1 day ago", "2026-12-02": "10 days ago",
+                 "2026-11-05": "1 month ago", "2026-09-01": "3 months ago", "2025-10-01": "1 year ago",
+                 "2023-01-01": "3 years ago", "": "", "junk": ""}
+        for d, want in cases.items():
+            self.assertEqual(posted_ago(d, t), want, d)
+
+    def test_csv_gets_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = CsvStore(os.path.join(tmp, "leads.csv"))
+            st.append([{"Key": "a", "Company": "A", "Newest post": date.today().isoformat()}])
+            with open(os.path.join(tmp, "leads.csv"), newline="", encoding="utf-8") as f:
+                self.assertEqual(next(csv.DictReader(f))["Posted"], "today")

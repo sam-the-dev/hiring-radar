@@ -107,10 +107,10 @@ min_gtm_fit: 6
 # A step is skipped if its key is missing in .env. When a model hits its daily limit we use the next.
 # When all run out, the remaining companies wait in output/pending.json and are checked first on the next run.
 llm_models:
-  - groq:openai/gpt-oss-120b
-  - groq:openai/gpt-oss-20b
-  - groq:qwen/qwen3.8-27b
-  - openai:gpt-6-luna          # paid: ~$0.10 per 1M words-in. ~$0.0003 per company, so $5 = ~15,000 companies
+  - openai:gpt-6-luna          # paid, OpenAI only. ~$0.0003 per company with the new prompt, so $5 = ~15,000 companies
+  # Free Groq backups (remove the # to switch them back on; they run BEFORE OpenAI if placed above it):
+  # - groq:openai/gpt-oss-120b
+  # - groq:openai/gpt-oss-20b
 
 # What YOU offer. The AI uses this to write the "Where I can help" column for each company.
 # Change it any time (e.g. for AcquireFlow later) and new rows will use the new text.
