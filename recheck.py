@@ -87,7 +87,7 @@ def check(row: dict, s, descriptions: dict[str, str]) -> tuple[str, dict]:
     """Returns (reason_to_skip or "", updated row). Raises StopIteration when the AI is out of credit."""
     c = to_company(row)
     _, titles = titles_from_signal(row.get("Signal", ""))
-    if titles and not any(ats.title_matches(t, s.titles) for t in titles):
+    if titles and not any(s.title_ok(t) for t in titles):
         return f"job title not in your list ({titles[0]})", row
     if c.size is not None and not (s.size_min <= c.size <= s.size_max):
         return f"size {c.size} outside {s.size_min}-{s.size_max}", row
@@ -113,6 +113,8 @@ def check(row: dict, s, descriptions: dict[str, str]) -> tuple[str, dict]:
         return "staffing / recruitment / BPO", new
     if c.is_consumer:
         return f"sells to consumers ({c.category})", new
+    if c.sales_role is False:
+        return f"job isn't an outbound sales role ({titles[0] if titles else '?'})", new
     if c.gtm_fit is not None and c.gtm_fit < s.min_gtm_fit:
         return f"low GTM fit {c.gtm_fit}/10: {c.fit_reason}", new
     if score < s.min_score:

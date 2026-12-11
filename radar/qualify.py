@@ -107,6 +107,8 @@ Evaluate the company's actual business model, customers, and likely sales acquis
 
 4. Consumer: TRUE if the primary business sells to individuals for personal use, including students, home buyers, patients, shoppers, borrowers, or insurance customers. A company being B2B does not automatically make it a good fit.
 
+5. Sales role: Read the JOB itself, not just its title. TRUE if the job's main work is winning NEW business customers: prospecting, lead generation, cold calling or emailing companies, booking meetings or demos, inside sales, or business development (titles like SDR, BDR, BDE, Inside Sales Executive, Lead Generation Executive often mean this). FALSE if the job is mainly customer support, voice or chat process work, account servicing only, collections, admissions or student counselling, retail or walk-in sales, field visits to shops, or not a sales job at all.
+
 ## GTM FIT SCORING (0-10)
 
 Score based on how useful outbound sales automation would be for this company's actual customer acquisition model.
@@ -146,6 +148,7 @@ Return exactly one valid JSON object with these keys:
 - sales_led: boolean
 - is_staffing: boolean
 - is_consumer: boolean
+- sales_role: boolean
 - category: 2-4 words describing the actual business
 - gtm_fit: integer from 0 to 10
 - est_employees: integer or null. Only provide an estimate if the given text contains an explicit employee count or a clear size clue. Otherwise null.
@@ -379,6 +382,7 @@ def apply_verdict(company: Company, v: dict) -> None:
     company.sales_led = v.get("sales_led")
     company.is_staffing = v.get("is_staffing")
     company.is_consumer = v.get("is_consumer")
+    company.sales_role = v.get("sales_role") if isinstance(v.get("sales_role"), bool) else None
     company.category = str(v.get("category") or "")[:40]
     company.gtm_fit = _as_fit(v.get("gtm_fit"))
     company.what_they_do = v.get("what_they_do") or company.what_they_do

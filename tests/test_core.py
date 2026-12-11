@@ -815,7 +815,8 @@ class TestRecheck(unittest.TestCase):
             {"Key": "new", "Company": "New", "GTM fit": "9", "Score": "70"},
         ]
         verdicts = {"Plywood": {"is_b2b": True, "sales_led": True, "gtm_fit": 5},
-                    "SaaS": {"is_b2b": True, "sales_led": True, "gtm_fit": 9, "category": "B2B SaaS"}}
+                    "SaaS": {"is_b2b": True, "sales_led": True, "gtm_fit": 9, "category": "B2B SaaS"},
+                    "VoiceCo": {"is_b2b": True, "gtm_fit": 7, "sales_role": False}}
         with tempfile.TemporaryDirectory() as tmp:
             store = CsvStore(os.path.join(tmp, "leads.csv"))
             store.append(rows)
@@ -840,7 +841,7 @@ class TestRecheck(unittest.TestCase):
             with open(store.skipped_path, newline="", encoding="utf-8") as f:
                 reasons = {r["Key"]: r["Reason"] for r in csv.DictReader(f)}
             self.assertIn("low GTM fit 5/10", reasons["plywood"])
-            self.assertIn("job title not in your list", reasons["voice"])
+            self.assertIn("isn't an outbound sales role", reasons["voice"])
 
 
 class TestRestore(unittest.TestCase):
@@ -862,6 +863,7 @@ class TestRestore(unittest.TestCase):
             os.chdir(tmp)
             try:
                 s = SimpleNamespace(titles=["Business Development Executive"], size_min=10, size_max=500,
+                                    title_ok=lambda t: True,
                                     min_gtm_fit=6, min_score=55)
                 with mock.patch.object(rc, "open_store", lambda s: store), \
                      mock.patch.object(rc.config, "load", lambda p: s), \
@@ -877,3 +879,31 @@ class TestRestore(unittest.TestCase):
             self.assertEqual(leads["appwrk"]["Email"], "x@appwrk.com")
             self.assertEqual(leads["appwrk"]["GTM fit"], "9")
             self.assertEqual([r["Key"] for r in store.all_skipped()], ["big"])
+
+
+class TestTitleModes(unittest.TestCase):
+    def _s(self, mode):
+        from radar.config import Settings
+        st = Settings.__new__(Settings)
+        st.raw = {"title_must_match": mode, "search_families": ["SDR"], "title_families": {"SDR": ["SDR", "BDR"]},
+                  "title_keywords": ["Business Development", "Sales"]}
+        return st
+
+    def test_modes(self):
+        loose, strict, off = self._s("loose"), self._s(True), self._s(False)
+        self.assertTrue(loose.title_ok("Business Development Executive - SaaS"))
+        self.assertFalse(strict.title_ok("Business Development Executive - SaaS"))
+        self.assertFalse(loose.title_ok("Accountant"))
+        self.assertTrue(off.title_ok("Accountant"))
+        self.assertTrue(strict.title_ok("SDR - Gurugram"))
+
+    def test_ai_says_not_a_sales_role(self):
+        radar_cli = load_script("radar")
+        s = SimpleNamespace(size_min=10, size_max=500, min_score=55, min_gtm_fit=6, raw={}, serper_key="")
+        batch = [Company("Voice BPO-ish", jobs=[Job("Advertising Sales Rep - Voice", "India", "u")])]
+        with mock.patch.object(radar_cli, "describe", lambda c, s: None), \
+             mock.patch("radar.qualify.ask_llm", lambda c, s: {"gtm_fit": 8, "sales_role": False}), \
+             mock.patch.object(radar_cli, "find_people", lambda keep, s, skipped: keep):
+            leads, skipped, _ = radar_cli.process(batch, s)
+        self.assertEqual(leads, [])
+        self.assertIn("isn't an outbound sales role", skipped[0][1])

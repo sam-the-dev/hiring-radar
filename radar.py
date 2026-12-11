@@ -82,11 +82,11 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
                              country=s.location)
 
     # LinkedIn also matches words inside job DESCRIPTIONS ("...work with our SDR team..."), which brings in
-    # unrelated jobs. Keep only jobs whose TITLE contains one of your titles.
-    if s.raw.get("title_must_match", True):
+    # unrelated jobs (accountants, voice support...). Cheap title check first; the AI reads the description later.
+    if True:
         before = len(found)
-        dropped = Counter(j.title.strip() for i, j in found if not ats.title_matches(j.title, s.titles))
-        found = [(i, j) for i, j in found if ats.title_matches(j.title, s.titles)]
+        dropped = Counter(j.title.strip() for i, j in found if not s.title_ok(j.title))
+        found = [(i, j) for i, j in found if s.title_ok(j.title)]
         if dropped:
             log.info("  %d of %d jobs dropped: title doesn't contain any of your job titles", before - len(found), before)
             log.info("  Most common dropped titles: %s",
@@ -182,6 +182,8 @@ def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company,
             skipped.append((c, "staffing / recruitment / BPO"))
         elif c.is_consumer:
             skipped.append((c, f"sells to consumers ({c.category})"))
+        elif c.sales_role is False:
+            skipped.append((c, f"job isn't an outbound sales role ({c.jobs[0].title if c.jobs else '?'})"))
         elif c.gtm_fit is not None and c.gtm_fit < s.min_gtm_fit:
             skipped.append((c, f"low GTM fit {c.gtm_fit}/10: {c.fit_reason}"))
         elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with perfect reach

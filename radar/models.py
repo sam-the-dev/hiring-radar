@@ -48,6 +48,7 @@ class Company:
     sales_led: bool | None = None
     is_staffing: bool | None = None   # staffing / recruitment / BPO firms get dropped
     is_consumer: bool | None = None   # sells to individuals -> dropped
+    sales_role: bool | None = None    # the AI read the job post: is it really an outbound / new-business sales job?
     category: str = ""                # e.g. "B2B SaaS", "plywood manufacturer"
     gtm_fit: int | None = None        # 0-10: how much a GTM engineer could help them (the AI's judgement)
     what_they_do: str = ""

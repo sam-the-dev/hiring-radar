@@ -19,8 +19,26 @@ search_families: [SDR]
 # (false = one search per title per city: 9x more searches, can take many hours in free mode.)
 boolean_search: true
 
-# Keep only jobs whose TITLE contains one of your titles (LinkedIn also matches words in descriptions = noise).
-title_must_match: true
+# First, free job-title check (before any AI). LinkedIn also returns jobs that only MENTION your words.
+#   loose = keep a job if its title has one of your titles OR any word below (BDE, Inside Sales Executive...),
+#           then the AI reads the job DESCRIPTION and decides if it's really an outbound sales role.
+#   true  = title must contain one of your exact titles (strict, drops BDE jobs).
+#   false = keep everything (the AI checks all of them; costs more).
+title_must_match: loose
+title_keywords:
+  - Sales
+  - Business Development
+  - BDE
+  - Lead Generation
+  - Client Acquisition
+  - Inside Sales
+  - Telesales
+  - Tele Sales
+  - Pre-Sales
+  - Presales
+  - Growth
+  - Partnerships
+  - Outreach
 
 # If Apify can't run (credits used up, token missing, Apify down), use the free LinkedIn mode instead.
 linkedin_fallback: guest     # guest | none

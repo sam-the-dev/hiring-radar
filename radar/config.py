@@ -91,6 +91,19 @@ class Settings:
                     out.append(t)
         return out
 
+    def title_ok(self, title: str) -> bool:
+        """First, cheap job-title check (before any AI). title_must_match in config.yaml:
+        true  = title must contain one of your exact titles (strict)
+        loose = title must contain any sales-ish word from title_keywords (the AI then reads the job description)
+        false = keep every job"""
+        from .sources.ats import title_matches
+        mode = str(self.raw.get("title_must_match", "loose")).lower()
+        if mode in ("false", "no", "off"):
+            return True
+        if mode == "loose":
+            return title_matches(title, self.titles + list(self.raw.get("title_keywords") or []))
+        return title_matches(title, self.titles)
+
     @property
     def sources(self) -> dict:
         return self.raw.get("sources", {"linkedin": True, "ats": True, "yc": False})
