@@ -295,5 +295,8 @@ def open_store(settings):
             if os.getenv("REQUIRE_SHEET"):            # GitHub runs: a CSV there would be thrown away, so stop
                 raise SystemExit(f"Google Sheet unavailable: {exc}")
             log.error("Google Sheet unavailable (%s). Falling back to CSV.", exc)
+    if os.getenv("REQUIRE_SHEET"):
+        raise SystemExit("GOOGLE_SHEET_ID / credentials missing. On GitHub add the GOOGLE_SHEET_ID and "
+                         "GOOGLE_CREDENTIALS_JSON secrets (repo Settings > Secrets and variables > Actions).")
     log.info("Using CSV store: %s", settings.csv_path)
     return CsvStore(settings.csv_path)
