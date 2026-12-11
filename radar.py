@@ -67,8 +67,8 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
         if mode != "apify":
             have = set(seen_jobs) | {seen.job_key(j) for _, j in found}     # earlier runs + Apify's half run
             for place in places:
-                got = linkedin.collect(terms, place, days, max_results=25 if quick else linkedin.LINKEDIN_CAP,
-                                       already_seen=have)
+                cap = 25 if quick else min(linkedin.LINKEDIN_CAP, 10 * int(s.raw.get("free_max_pages", 30)))
+                got = linkedin.collect(terms, place, days, max_results=cap, already_seen=have)
                 have |= {seen.job_key(j) for _, j in got}
                 found += got
                 if linkedin.blocked():

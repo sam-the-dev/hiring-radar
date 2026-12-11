@@ -14,11 +14,10 @@ posted_within_days: 30       # first run: 30 to backfill. Daily runs: 1 or 2.
 # Which job-title families to search. Each family = lookalike titles that mean the same job.
 search_families: [SDR]
 
-# ONE LinkedIn search for all titles: "SDR" OR "BDR" OR "Sales Development Representative" ...
-# Faster, and a job matching 2 titles is fetched (and paid for on Apify) only once.
-# LinkedIn shows max ~1,000 jobs per search, so "auto" uses one search per title for long backfills (> 7 days)
-# and one OR-search for daily runs. true / false force it.
-boolean_search: auto
+# true = ONE LinkedIn search per city for all titles: "SDR" OR "BDR" OR "Sales Development Representative" ...
+# Fast, and a job matching 2 titles is fetched (and paid for on Apify) only once. Keep it true.
+# (false = one search per title per city: 9x more searches, can take many hours in free mode.)
+boolean_search: true
 
 # If Apify can't run (credits used up, token missing, Apify down), use the free LinkedIn mode instead.
 linkedin_fallback: guest     # guest | none
@@ -60,7 +59,8 @@ sources:
 #   guest  = free, calls LinkedIn's public pages directly with 2-4s waits (slow: up to an hour for a backfill).
 linkedin_mode: apify
 apify_actor: curious_coder/linkedin-jobs-scraper   # also works: leadharbor/..., fetch_cat/linkedin-jobs-scraper
-# apify_max_per_title: 300   # optional cost cap per search. Off = everything; when Apify credit runs out the free mode takes over.
+apify_max_per_title: 500     # max jobs per search (= per city). 4 cities x 500 = 2,000 jobs, about $4 on Apify.
+free_max_pages: 30           # free mode: max pages per city (10 jobs each). 4 cities x 30 pages = about 10-30 minutes.
 apify_company_details: true   # company size, website, description per job (slower run; check actor pricing)
 
 # Companies to always skip (job aggregators, staffing firms posting for clients). Lowercase.

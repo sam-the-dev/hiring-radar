@@ -422,6 +422,34 @@ class TestBlocks(unittest.TestCase):
         self.assertIn('("A" OR "B" OR "C" OR "D")', queries[0])
 
 
+class TestApifyNetwork(unittest.TestCase):
+    def test_waits_out_an_internet_blip(self):
+        import requests
+        calls = []
+
+        def flaky(method, url, **kw):
+            calls.append(method)
+            if len(calls) < 3:
+                raise requests.exceptions.ConnectionError("NameResolutionError: getaddrinfo failed")
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": {"status": "RUNNING"}})
+
+        with mock.patch.object(linkedin_apify.SESSION, "request", flaky), \
+                mock.patch.object(linkedin_apify.time, "sleep", lambda s: None):
+            got = linkedin_apify._request("GET", "/actor-runs/x", "tok")
+        self.assertEqual(got["data"]["status"], "RUNNING")
+        self.assertEqual(len(calls), 3)
+
+    def test_never_starts_a_run_twice(self):
+        import requests
+
+        def dropped(method, url, **kw):
+            raise requests.exceptions.ConnectionError("RemoteDisconnected")   # request may have reached Apify
+
+        with mock.patch.object(linkedin_apify.SESSION, "request", dropped):
+            with self.assertRaises(requests.exceptions.ConnectionError):
+                linkedin_apify._request("POST", "/acts/x/runs", "tok")
+
+
 class TestPlaces(unittest.TestCase):
     def test_city_aliases(self):
         from radar.config import Settings

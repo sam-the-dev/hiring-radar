@@ -111,11 +111,28 @@ def to_job(item: dict) -> tuple[dict, Job] | None:
     return info, job
 
 
+NET_PATIENCE_SECONDS = 600     # your internet can drop for up to 10 minutes before we give up on Apify
+
+
 def _request(method: str, path: str, token: str, **kwargs):
     # "Connection: close" = new connection per call. We poll every 10s and Apify drops idle keep-alive
     # connections in between, which otherwise shows up as harmless "Retrying... RemoteDisconnected" warnings.
-    resp = SESSION.request(method, f"{API}{path}", timeout=TIMEOUT,
-                           headers={"Authorization": f"Bearer {token}", "Connection": "close"}, **kwargs)
+    # If YOUR internet drops (Wi-Fi blip, "getaddrinfo failed"), we wait and try again instead of
+    # abandoning a run that is already paid for. Starting a run (POST) is only retried when the request
+    # never left your laptop, so we can't start the same run twice.
+    waited = 0
+    while True:
+        try:
+            resp = SESSION.request(method, f"{API}{path}", timeout=TIMEOUT,
+                                   headers={"Authorization": f"Bearer {token}", "Connection": "close"}, **kwargs)
+            break
+        except requests.exceptions.ConnectionError as exc:
+            never_sent = any(s in str(exc) for s in ("NameResolution", "getaddrinfo", "Failed to establish"))
+            if (method != "GET" and not never_sent) or waited >= NET_PATIENCE_SECONDS:
+                raise
+            log.warning("  No internet right now (%s). Waiting 30s and trying again...", type(exc).__name__)
+            time.sleep(30)
+            waited += 30
     resp.raise_for_status()
     return resp.json()
 
