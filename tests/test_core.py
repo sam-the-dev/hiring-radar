@@ -471,6 +471,29 @@ class TestPlaces(unittest.TestCase):
         self.assertFalse(ats.location_matches("Bengaluru", words))
 
 
+class TestTitleFilter(unittest.TestCase):
+    def test_description_only_matches_are_dropped(self):
+        import radar.config as cfg
+        radar_cli = load_script("radar")
+        s = cfg.Settings(raw={"search_families": ["X"], "title_families": {"X": ["SDR", "Sales Development Representative"]},
+                              "sources": {"linkedin": True}, "linkedin_mode": "apify", "exclude_companies": []})
+        jobs = [({"name": "SaaS Co"}, Job("SDR - Gurugram", "India", "u1", source="linkedin", job_id="1")),
+                ({"name": "Plywood Co"}, Job("Field Sales Officer", "India", "u2", source="linkedin", job_id="2"))]
+        with mock.patch("radar.sources.linkedin_apify.collect", lambda *a, **kw: list(jobs)):
+            got = radar_cli.gather(s, 30, seen_jobs={})
+        self.assertEqual([c.name for c in got.values()], ["SaaS Co"])
+
+
+class TestOddAIAnswers(unittest.TestCase):
+    def test_list_answer_does_not_crash(self):
+        from radar import qualify
+        self.assertEqual(qualify._parse_json('[{"is_b2b": true}]'), {"is_b2b": True})
+        self.assertEqual(qualify._parse_json('["x"]'), {})
+        c = Company(name="Acme")
+        qualify.apply_verdict(c, ["weird"])
+        self.assertIsNone(c.is_b2b)
+
+
 class TestNames(unittest.TestCase):
     def test_strips_stray_quotes(self):
         self.assertEqual(contacts.parse_linkedin_title("'Sudarshan Rai - Chief Executive Officer - Pharmizza | LinkedIn"),

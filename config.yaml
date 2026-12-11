@@ -19,6 +19,9 @@ search_families: [SDR]
 # (false = one search per title per city: 9x more searches, can take many hours in free mode.)
 boolean_search: true
 
+# Keep only jobs whose TITLE contains one of your titles (LinkedIn also matches words in descriptions = noise).
+title_must_match: true
+
 # If Apify can't run (credits used up, token missing, Apify down), use the free LinkedIn mode instead.
 linkedin_fallback: guest     # guest | none
 
@@ -28,10 +31,7 @@ title_families:
     - SDR
     - Business Development Representative
     - BDR
-    - Business Development Executive
-    - Inside Sales Executive
     - Inside Sales Representative
-    - Lead Generation Executive
     - Outbound Sales
   ACCOUNT_EXECUTIVE:
     - Account Executive

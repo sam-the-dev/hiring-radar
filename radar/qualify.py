@@ -99,7 +99,10 @@ def _parse_json(text: str) -> dict:
     """Models sometimes wrap JSON in ```json fences or add <think> notes; strip them before parsing."""
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    return json.loads(text)
+    data = json.loads(text)
+    if isinstance(data, list):            # some models wrap the answer in [ ... ]: take the first answer
+        data = next((d for d in data if isinstance(d, dict)), {})
+    return data if isinstance(data, dict) else {}
 
 
 def _gemini(prompt: str, key: str, model: str) -> dict:
@@ -257,6 +260,8 @@ def ask_llm(company: Company, settings) -> dict:
 
 
 def apply_verdict(company: Company, v: dict) -> None:
+    if not isinstance(v, dict):           # never crash a run over one odd AI answer
+        v = {}
     company.is_b2b = v.get("is_b2b")
     company.sales_led = v.get("sales_led")
     company.is_staffing = v.get("is_staffing")

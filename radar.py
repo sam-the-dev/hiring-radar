@@ -33,6 +33,8 @@ def parse_args():
     p.add_argument("--days", type=int, help="Override posted_within_days from config.yaml")
     p.add_argument("--max-companies", type=int, default=0,
                    help="Quick test: 1 LinkedIn page per title, no ATS, stop after N new companies (0 = full run)")
+    p.add_argument("--reuse-apify", action="store_true",
+                   help="Re-use today's Apify download even if titles/cities changed ($0). Jobs are re-filtered.")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args()
 
@@ -77,6 +79,14 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
         log.info("Lever / Greenhouse / Ashby")
         found += ats.collect(s.titles, s.place_words, s.serper_key, s.exclude_companies, days=days,
                              country=s.location)
+
+    # LinkedIn also matches words inside job DESCRIPTIONS ("...work with our SDR team..."), which brings in
+    # unrelated jobs. Keep only jobs whose TITLE contains one of your titles.
+    if s.raw.get("title_must_match", True):
+        before = len(found)
+        found = [(i, j) for i, j in found if ats.title_matches(j.title, s.titles)]
+        if before - len(found):
+            log.info("  %d of %d jobs dropped: title doesn't contain any of your job titles", before - len(found), before)
 
     # Never handle the same job twice, whichever mode fetched it before (Apify or free).
     today = date.today().isoformat()
@@ -228,6 +238,7 @@ def main() -> int:
 
     # 1. Collect + dedupe against everything we've ever stored
     log.info("STEP 1/4  Collecting jobs")
+    linkedin_apify.REUSE_LATEST_TODAY["on"] = a.reuse_apify
     seen_jobs = store.seen_jobs()                # every job id fetched before, by any run (Apify or free)
     known_jobs = set(seen_jobs)
     companies = gather(s, days, quick=bool(a.max_companies), seen_jobs=seen_jobs)

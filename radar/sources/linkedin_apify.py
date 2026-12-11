@@ -153,6 +153,10 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
     payload = build_input(actor, titles, location, days, per_title, details)
     cache = _cache_path(actor, payload)
     items = _load_cache(cache)
+    if items is None and REUSE_LATEST_TODAY["on"]:      # --reuse-apify: settings changed, but reuse today's download
+        latest = _latest_cache_today()
+        if latest:
+            cache, items = latest, _load_cache(latest)
     if items is not None:
         log.info("  Re-using today's saved Apify results (%d rows, $0): %s", len(items), cache)
         return _to_jobs(items, days, 0)
@@ -193,6 +197,16 @@ def collect(titles: list[str], location: str, days: int, token: str, actor: str 
 
 
 CACHE_DIR = os.path.join("output", "apify_cache")
+REUSE_LATEST_TODAY = {"on": False}
+
+
+def _latest_cache_today() -> str | None:
+    try:
+        files = [f for f in os.listdir(CACHE_DIR) if f.startswith(date.today().isoformat()) and f.endswith(".json")]
+    except OSError:
+        return None
+    files.sort(key=lambda f: os.path.getmtime(os.path.join(CACHE_DIR, f)))
+    return os.path.join(CACHE_DIR, files[-1]) if files else None
 
 
 def _cache_path(actor: str, payload: dict) -> str:
