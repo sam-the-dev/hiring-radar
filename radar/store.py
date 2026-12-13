@@ -173,6 +173,15 @@ class CsvStore:
         self._write(rows)
 
 
+def _a1(row: int, col: int) -> str:
+    """(1, 28) -> 'AB1'"""
+    letters = ""
+    while col:
+        col, rem = divmod(col - 1, 26)
+        letters = chr(65 + rem) + letters
+    return f"{letters}{row}"
+
+
 def _retry(fn, *args, **kwargs):
     """Google closes connections that sit idle (e.g. while Apify runs for minutes).
     The first call after that fails with 'connection aborted'. Trying again opens a fresh
@@ -200,45 +209,52 @@ class SheetStore:
 
         self._gspread = gspread
         self.book = _retry(gspread.service_account(filename=creds_file).open_by_key, sheet_id)
+        self.head: dict[int, list[str]] = {}          # worksheet id -> its header, in YOUR column order
         self.ws = self._tab(self.TAB, COLUMNS)
         self.skipped_ws = self._tab(self.SKIPPED_TAB, SKIPPED_COLUMNS)
         self.seen_ws = self._tab(self.SEEN_TAB, ["Job id", "First seen"], hidden=True)
         self.waiting_ws = self._tab(self.WAITING_TAB, ["Company JSON"], hidden=True)
-        self._tidy_leads()
 
     # ---------- setup ----------
     def _tab(self, title: str, header: list[str], hidden: bool = False):
-        """Open a tab, creating it if missing. If its header is out of date (we added or moved columns),
-        move every existing row into the new layout, matching by column NAME. No more deleting tabs."""
+        """Open a tab, creating it if missing.
+        YOUR LAYOUT IS NEVER TOUCHED: column order, widths, sorting, filters, colours stay as you set them.
+        Rows are written by matching column NAMES, so you can move columns around freely.
+        If the code needs a column the sheet doesn't have yet, it's added at the far right. Nothing is deleted."""
         try:
             ws = _retry(self.book.worksheet, title)
         except self._gspread.WorksheetNotFound:
             ws = _retry(self.book.add_worksheet, title, rows=1000, cols=max(len(header), 5))
             _retry(ws.update, [header], "A1")
+            self.head[ws.id] = list(header)
             if hidden:
                 _retry(self.book.batch_update, {"requests": [{"updateSheetProperties": {
                     "properties": {"sheetId": ws.id, "hidden": True}, "fields": "hidden"}}]})
+            if title == self.TAB:
+                self._style_new_leads_tab(ws)                # only once, when the tab is first made
             return ws
-        values = _retry(ws.get_all_values)
-        old_header = values[0] if values else []
-        if old_header[:len(header)] == header and len(old_header) <= len(header):
-            return ws
-        rows = [r for r in values[1:] if any(str(c).strip() for c in r)]       # also drops stray blank rows
-        moved = [[POSTED_FORMULA if col == "Posted" else dict(zip(old_header, r)).get(col, "") for col in header]
-                 for r in rows]
-        log.info("Updating the '%s' tab to the new column layout (%d rows kept)", title, len(moved))
-        if ws.col_count < len(header):
-            _retry(ws.add_cols, len(header) - ws.col_count)
-        _retry(ws.batch_clear, ["A1:ZZ"])
-        _retry(ws.update, [header] + moved, "A1", value_input_option="USER_ENTERED")
-        if title == self.TAB:      # old tick-box rules sit on the old "Find email" column: clear them
-            _retry(self.book.batch_update, {"requests": [{"setDataValidation": {"range": {"sheetId": ws.id}}}]})
+        current = [str(c).strip() for c in _retry(ws.row_values, 1)]
+        while current and not current[-1]:
+            current.pop()
+        missing = [c for c in header if c not in current]
+        if missing:
+            log.info("Adding new column(s) to the right of '%s': %s", title, ", ".join(missing))
+            start = len(current) + 1
+            if ws.col_count < start - 1 + len(missing):
+                _retry(ws.add_cols, start - 1 + len(missing) - ws.col_count)
+            _retry(ws.update, [missing], _a1(1, start))
+            current += missing
+            if "Posted" in missing:                         # fill the "3 days ago" formula on existing rows
+                n = len(_retry(ws.col_values, current.index("Key") + 1)) if "Key" in current else 0
+                if n > 1:
+                    col = current.index("Posted") + 1
+                    _retry(ws.update, [[POSTED_FORMULA]] * (n - 1), _a1(2, col), value_input_option="USER_ENTERED")
+        self.head[ws.id] = current
         return ws
 
-    def _tidy_leads(self) -> None:
-        """Bold frozen header, hidden Key column, tick-boxes, a filter so you can sort by Score."""
-        sid, n = self.ws.id, len(COLUMNS)
-        rows = max(len(_retry(self.ws.col_values, 1)), 2)       # only rows that hold a lead
+    def _style_new_leads_tab(self, ws) -> None:
+        """Bold frozen header, hidden Key column, a filter. Runs ONCE for a brand-new tab, never again."""
+        sid = ws.id
         requests_ = [
             {"updateSheetProperties": {"properties": {"sheetId": sid, "gridProperties": {"frozenRowCount": 1}},
                                        "fields": "gridProperties.frozenRowCount"}},
@@ -250,24 +266,40 @@ class SheetStore:
                                                      "startIndex": 0, "endIndex": 1},
                                            "properties": {"hiddenByUser": True}, "fields": "hiddenByUser"}},
             {"setBasicFilter": {"filter": {"range": {"sheetId": sid, "startRowIndex": 0,
-                                                     "startColumnIndex": 0, "endColumnIndex": n}}}},
-            self._checkbox_request(1, rows),
+                                                     "startColumnIndex": 0, "endColumnIndex": len(COLUMNS)}}}},
         ]
         try:
             _retry(self.book.batch_update, {"requests": requests_})
         except Exception as exc:  # noqa: BLE001 - looks only; never stop a run over formatting
-            log.warning("Could not tidy the sheet layout: %s", exc)
+            log.warning("Could not style the new sheet: %s", exc)
+
+    # ---------- helpers that follow YOUR column order ----------
+    def _header(self, ws) -> list[str]:
+        return self.head.get(ws.id) or COLUMNS
+
+    def _col(self, ws, name: str) -> int:
+        """1-based column number of a header name in the sheet as it is now."""
+        return self._header(ws).index(name) + 1
+
+    def _as_row(self, ws, r: dict, formulas: bool = False) -> list:
+        return [POSTED_FORMULA if (formulas and c == "Posted") else r.get(c, "") for c in self._header(ws)]
+
+    def _last_row(self, ws) -> int:
+        """Last filled row, counted on the Key column (wherever you moved it)."""
+        head = self._header(ws)
+        col = head.index("Key") + 1 if "Key" in head else 1
+        return len(_retry(ws.col_values, col))
 
     def _checkbox_request(self, first_row: int, last_row: int) -> dict:
-        col = COLUMNS.index("Find email")
+        col = self._col(self.ws, "Find email") - 1
         return {"setDataValidation": {
             "range": {"sheetId": self.ws.id, "startRowIndex": first_row, "endRowIndex": last_row,
                       "startColumnIndex": col, "endColumnIndex": col + 1},
             "rule": {"condition": {"type": "BOOLEAN"}, "strict": True}}}
 
     def _write_after_last(self, ws, values: list[list], input_option: str) -> int:
-        """Write rows right under the last filled row of column A. Returns the first row number written."""
-        start = len(_retry(ws.col_values, 1)) + 1
+        """Write rows right under the last filled row. Returns the first row number written."""
+        start = self._last_row(ws) + 1
         end = start + len(values) - 1
         if end > ws.row_count:
             _retry(ws.add_rows, end - ws.row_count + 500)
@@ -276,21 +308,22 @@ class SheetStore:
 
     # ---------- leads + skipped ----------
     def keys(self) -> set[str]:
-        return set(_retry(self.ws.col_values, 1)[1:]) | set(_retry(self.skipped_ws.col_values, 1)[1:])
+        return (set(_retry(self.ws.col_values, self._col(self.ws, "Key"))[1:])
+                | set(_retry(self.skipped_ws.col_values, self._col(self.skipped_ws, "Key"))[1:]))
 
     def append(self, rows: list[dict]) -> None:
         if not rows:
             return
-        values = [[POSTED_FORMULA if c == "Posted" else r.get(c, "") for c in COLUMNS] for r in rows]
-        start = self._write_after_last(self.ws, values, "USER_ENTERED")
-        try:   # tick-boxes on the new rows too (the filter grows by itself)
+        start = self._write_after_last(self.ws, [self._as_row(self.ws, r, formulas=True) for r in rows],
+                                       "USER_ENTERED")
+        try:   # tick-boxes on the new rows only
             _retry(self.book.batch_update, {"requests": [self._checkbox_request(start - 1, start - 1 + len(rows))]})
         except Exception as exc:  # noqa: BLE001
             log.warning("Could not add tick-boxes: %s", exc)
 
     def skip(self, rows: list[dict]) -> None:
         if rows:
-            self._write_after_last(self.skipped_ws, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in rows], "RAW")
+            self._write_after_last(self.skipped_ws, [self._as_row(self.skipped_ws, r) for r in rows], "RAW")
 
     # ---------- job memory ----------
     def seen_jobs(self) -> dict[str, str]:
@@ -335,9 +368,9 @@ class SheetStore:
         """Overwrite every lead row (header stays). Used by recheck.py after it removed bad leads."""
         _retry(self.ws.batch_clear, ["A2:ZZ"])
         if rows:
-            values = [[POSTED_FORMULA if c == "Posted" else r.get(c, "") for c in COLUMNS] for r in rows]
+            values = [self._as_row(self.ws, r, formulas=True) for r in rows]
             _retry(self.ws.update, values, "A2", value_input_option="USER_ENTERED")
-        col = COLUMNS.index("Find email")
+        col = self._col(self.ws, "Find email") - 1
         try:   # tick-boxes on the kept rows, none on the now-empty rows below
             _retry(self.book.batch_update, {"requests": [
                 {"setDataValidation": {"range": {"sheetId": self.ws.id, "startRowIndex": len(rows) + 1,
@@ -359,7 +392,7 @@ class SheetStore:
         keep = [r for r in self.all_skipped() if r.get("Key") not in keys]
         _retry(self.skipped_ws.batch_clear, ["A2:ZZ"])
         if keep:
-            _retry(self.skipped_ws.update, [[r.get(c, "") for c in SKIPPED_COLUMNS] for r in keep], "A2",
+            _retry(self.skipped_ws.update, [self._as_row(self.skipped_ws, r) for r in keep], "A2",
                    value_input_option="RAW")
 
     # ---------- stage 2 ----------
@@ -371,7 +404,7 @@ class SheetStore:
     def update(self, ref: int, data: dict) -> None:
         cells = []
         for col_name, value in data.items():
-            cells.append(self._gspread.Cell(ref, COLUMNS.index(col_name) + 1, value))
+            cells.append(self._gspread.Cell(ref, self._col(self.ws, col_name), value))
         _retry(self.ws.update_cells, cells, value_input_option="USER_ENTERED")
 
 

@@ -318,12 +318,28 @@ class FakeWS:
             vals.pop()
         return vals
 
+    def update_cells(self, cells, **kw):
+        for c in cells:
+            r = self.rows[c.row - 1]
+            r.extend([""] * (c.col - len(r)))
+            r[c.col - 1] = c.value
+
+    def row_values(self, n):
+        return list(self.rows[n - 1]) if len(self.rows) >= n else []
+
     def update(self, values, start, **kw):
-        row = int(start[1:]) - 1
+        letters = "".join(ch for ch in start if ch.isalpha())
+        row = int("".join(ch for ch in start if ch.isdigit())) - 1
+        col = 0
+        for ch in letters:
+            col = col * 26 + ord(ch) - 64
+        col -= 1
         while len(self.rows) < row + len(values):
             self.rows.append([])
         for i, v in enumerate(values):
-            self.rows[row + i] = list(v)
+            r = self.rows[row + i]
+            r.extend([""] * (col + len(v) - len(r)))
+            r[col:col + len(v)] = list(v)
 
     def batch_clear(self, ranges):
         first = int("".join(ch for ch in ranges[0].split(":")[0] if ch.isdigit()) or 1) - 1
@@ -362,29 +378,31 @@ class TestSheetStore(unittest.TestCase):
     def _open(self, book):
         from radar import store as st
         fake_gs = SimpleNamespace(service_account=lambda filename: SimpleNamespace(open_by_key=lambda k: book),
-                                  WorksheetNotFound=__import__("gspread").WorksheetNotFound)
+                                  WorksheetNotFound=__import__("gspread").WorksheetNotFound,
+                                  Cell=lambda row, col, value: SimpleNamespace(row=row, col=col, value=value))
         with mock.patch.dict(sys.modules, {"gspread": fake_gs}):
             return st.SheetStore("id", "creds.json")
 
-    def test_old_layout_is_moved_not_deleted(self):
-        from radar.store import COLUMNS
-        old_header = ["Key", "First seen", "Score", "Company", "Find email", "Email"]
-        leads = FakeWS("Leads", [old_header, ["acme", "2026-12-10", "80", "Acme", "TRUE", ""],
-                                 [], ["beta", "2026-12-10", "60", "Beta", "FALSE", "b@beta.com"]])
+    def test_your_layout_is_kept(self):
+        """You moved columns around: the code never reorders them, adds missing ones at the right,
+        and writes new rows by column NAME."""
+        mine = ["Company", "Score", "Key", "Find email", "Email"]
+        leads = FakeWS("Leads", [list(mine), ["Acme", "80", "acme", "TRUE", ""],
+                                 ["Beta", "60", "beta", "FALSE", "b@beta.com"]])
         book = FakeBook({"Leads": leads})
         store = self._open(book)
-        rows = leads.get_all_values()
-        self.assertEqual(rows[0], COLUMNS)
-        recs = [dict(zip(COLUMNS, r)) for r in rows[1:]]
-        self.assertEqual([r["Company"] for r in recs], ["Acme", "Beta"])          # blank row gone, data kept
-        self.assertEqual(recs[1]["Email"], "b@beta.com")
-        self.assertEqual(recs[0]["Find email"], "TRUE")
-        self.assertTrue(recs[0]["Posted"].startswith("=LET("))                    # old rows get the formula too
-        self.assertIn("_seen_jobs", book.tabs)
-        store.append([{"Key": "gamma", "Company": "Gamma"}])
-        self.assertEqual(leads.get_all_values()[3][COLUMNS.index("Company")], "Gamma")   # right under the last
-        self.assertTrue(leads.get_all_values()[3][COLUMNS.index("Posted")].startswith("=LET("))
+        head = leads.get_all_values()[0]
+        self.assertEqual(head[:5], mine)                                  # your order untouched
+        self.assertIn("Posted", head[5:])                                  # new columns at the far right
+        self.assertEqual(leads.get_all_values()[2][4], "b@beta.com")      # old data where it was
+        self.assertTrue(leads.get_all_values()[1][head.index("Posted")].startswith("=LET("))
+        self.assertFalse(any("setBasicFilter" in r for r in book.requests))   # your filter/sort not reset
+        store.append([{"Key": "gamma", "Company": "Gamma", "Score": 70}])
+        new = dict(zip(head, leads.get_all_values()[3]))
+        self.assertEqual((new["Company"], new["Score"], new["Key"]), ("Gamma", 70, "gamma"))
         self.assertEqual(store.keys(), {"acme", "beta", "gamma"})
+        store.update(4, {"Email": "g@gamma.com"})
+        self.assertEqual(dict(zip(head, leads.get_all_values()[3]))["Email"], "g@gamma.com")
 
     def test_replace_leads(self):
         from radar.store import COLUMNS
