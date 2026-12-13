@@ -1,111 +1,67 @@
-"""STAGE 1: find every company hiring for your titles, qualify them, find decision makers.
+"""Find every company hiring for your job titles, check they fit your offer, find the right person, log them in a Sheet.
 
-    python radar.py                 # uses config.yaml
-    python radar.py --days 2        # daily run: last 48h (overlap is free: seen jobs are skipped)
-    python radar.py --max-companies 20   # cap for a cheap test run (0 = no cap)
+    python radar.py                      # uses config.yaml
+    python radar.py --days 2             # daily run: jobs from the last 48h (companies already in the Sheet are skipped)
+    python radar.py --max-companies 20   # cheap test run: 25 jobs per search, stop after 20 new companies
 
-Emails are NOT looked up here. Tick "Find email" on rows you want, then run enrich.py.
+Exit code 0 = everything worked. Exit code 1 = something failed (Apify down, AI key rejected...). The leads that
+could be processed are still saved. On GitHub the run turns red and GitHub emails you.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import logging
-import os
 import sys
-from collections import Counter
 import time
-from dataclasses import asdict
+from collections import Counter
 from datetime import date
 
-from radar import config, contacts, qualify, scoring, seen
-from radar.models import Company, Contact, Job, company_key
+from radar import config, contacts, jobs, qualify, scoring
+from radar.apify import ApifyError
+from radar.models import Company, Contact, company_key
 from radar.search import CALLS
-from radar.sources import ats, linkedin, linkedin_apify, yc
 from radar.store import open_store
 
 log = logging.getLogger("radar")
 
+BATCH = 20                                   # save to the Sheet every 20 companies
+
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Stage 1: find hiring companies and decision makers.")
+    p = argparse.ArgumentParser(description="Find hiring companies that fit your offer, and who to contact.")
     p.add_argument("--config", default="config.yaml")
     p.add_argument("--days", type=int, help="Override posted_within_days from config.yaml")
     p.add_argument("--max-companies", type=int, default=0,
-                   help="Quick test: 1 LinkedIn page per title, no ATS, stop after N new companies (0 = full run)")
-    p.add_argument("--reuse-apify", action="store_true",
-                   help="Re-use today's Apify download even if titles/cities changed ($0). Jobs are re-filtered.")
+                   help="Cheap test: 25 jobs per search, stop after N new companies (0 = full run)")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args()
 
 
-def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> dict[str, Company]:
-    """Run every enabled source and merge jobs into one Company per key.
-    quick=True (test runs): first LinkedIn page per title only, and skip the ATS source."""
-    seen_jobs = seen_jobs if seen_jobs is not None else {}
-    found: list[tuple[dict, object]] = []
-    if s.sources.get("linkedin"):
-        mode = s.raw.get("linkedin_mode", "apify")
-        terms = s.search_terms_for(days)
-        places = s.locations
-        log.info("LinkedIn jobs via %s: %d titles as %d search(es) x %d place(s) (%s), last %d day(s)%s", mode,
-                 len(s.titles), len(terms), len(places), " | ".join(places), days,
-                 " (quick: 25 per search)" if quick else "")
-        if len(terms) == 1 and len(s.titles) > 1:
-            log.info("  Boolean search: %s", terms[0][:150] + ("..." if len(terms[0]) > 150 else ""))
-        if mode == "apify":
-            try:
-                found += linkedin_apify.collect(terms, places, days, s.apify_token,
-                                                s.raw.get("apify_actor", linkedin_apify.DEFAULT_ACTOR),
-                                                per_title=25 if quick else s.raw.get("apify_max_per_title"),
-                                                details=bool(s.raw.get("apify_company_details", True)))
-            except linkedin_apify.ApifyUnavailable as exc:
-                found += exc.partial
-                if s.raw.get("linkedin_fallback", "guest") != "guest":
-                    raise SystemExit(f"Apify unavailable: {exc}")
-                log.warning("  Apify unavailable (%s). Kept its %d jobs. Free LinkedIn mode fetches the rest.",
-                            str(exc)[:160], len(exc.partial))
-                mode = "guest"
-        if mode != "apify":
-            have = set(seen_jobs) | {seen.job_key(j) for _, j in found}     # earlier runs + Apify's half run
-            for place in places:
-                cap = 25 if quick else min(linkedin.LINKEDIN_CAP, 10 * int(s.raw.get("free_max_pages", 30)))
-                got = linkedin.collect(terms, place, days, max_results=cap, already_seen=have)
-                have |= {seen.job_key(j) for _, j in got}
-                found += got
-                if linkedin.blocked():
-                    break
-    if s.sources.get("ats") and not quick:
-        log.info("Lever / Greenhouse / Ashby")
-        found += ats.collect(s.titles, s.place_words, s.serper_key, s.exclude_companies, days=days,
-                             country=s.location)
+def gather(s, days: int, quick: bool = False) -> tuple[dict[str, Company], list[str]]:
+    """Search LinkedIn (through Apify) and merge the jobs into one Company per key. Returns (companies, errors)."""
+    errors: list[str] = []
+    terms = s.search_terms_for(days)
+    log.info("LinkedIn jobs: %d titles as %d search(es) x %d place(s) (%s), last %d day(s)", len(s.titles),
+             len(terms), len(s.locations), " | ".join(s.locations), days)
+    try:
+        found = jobs.collect(terms, s.locations, days, s.apify_token,
+                             per_title=25 if quick else s.raw.get("apify_max_per_title"),
+                             details=bool(s.raw.get("apify_company_details", True)))
+    except ApifyError as exc:
+        found = exc.partial                  # rows Apify did return before failing: still use them
+        errors.append(f"Apify failed: {exc}")
+        log.error("Apify failed: %s. Using the %d jobs it returned, then this run will exit with an error.",
+                  str(exc)[:200], len(found))
 
-    # LinkedIn also matches words inside job DESCRIPTIONS ("...work with our SDR team..."), which brings in
-    # unrelated jobs (accountants, voice support...). Cheap title check first; the AI reads the description later.
-    if True:
-        before = len(found)
-        dropped = Counter(j.title.strip() for i, j in found if not s.title_ok(j.title))
-        found = [(i, j) for i, j in found if s.title_ok(j.title)]
-        if dropped:
-            log.info("  %d of %d jobs dropped: title doesn't contain any of your job titles", before - len(found), before)
-            log.info("  Most common dropped titles: %s",
-                     ", ".join(f"{t} ({n})" for t, n in dropped.most_common(8)))
-
-    # Never handle the same job twice, whichever mode fetched it before (Apify or free).
-    today = date.today().isoformat()
+    # LinkedIn also matches words inside job DESCRIPTIONS, which brings in unrelated jobs. Free title check first;
+    # the AI reads the description later.
     before = len(found)
-    fresh, this_run = [], set()
-    for info, job in found:                    # also drops the same job found via two cities / sources
-        k = seen.job_key(job)
-        if k not in seen_jobs and k not in this_run:
-            this_run.add(k)
-            fresh.append((info, job))
-    for _, job in found:
-        seen_jobs.setdefault(seen.job_key(job), today)
-    if before - len(fresh):
-        log.info("  %d of %d jobs were already fetched in earlier runs: skipped", before - len(fresh), before)
-    found = fresh
+    dropped = Counter(j.title.strip() for _, j in found if not s.title_ok(j.title))
+    found = [(i, j) for i, j in found if s.title_ok(j.title)]
+    if dropped:
+        log.info("  %d of %d jobs dropped: title doesn't match your titles", before - len(found), before)
+        log.info("  Most common dropped titles: %s", ", ".join(f"{t} ({n})" for t, n in dropped.most_common(8)))
 
     companies: dict[str, Company] = {}
     for info, job in found:
@@ -113,21 +69,16 @@ def gather(s, days: int, quick: bool = False, seen_jobs: dict | None = None) -> 
         c.jobs.append(job)
         c.linkedin_url = c.linkedin_url or info.get("linkedin_url", "")
         c.description = c.description or info.get("description", "")
+        c.about = c.about or info.get("about", "")
+        c.industries = c.industries or info.get("industries", "")
         c.website = c.website or info.get("website", "")
         c.size = c.size if c.size is not None else info.get("size")
         if not c.poster and info.get("poster_name"):
             c.poster = Contact(name=info["poster_name"], title=info.get("poster_title", ""),
                                linkedin=info.get("poster_url", ""), persona="job poster")
-    if s.sources.get("yc"):
-        for c in yc.collect(s.place_words, s.size_min, s.size_max):
-            companies.setdefault(c.key, c)
-
-    return {k: c for k, c in companies.items()
-            if k and not any(x in c.name.lower() for x in s.exclude_companies)}
-
-
-def describe(c: Company, s) -> None:
-    qualify.describe(c, s)
+    companies = {k: c for k, c in companies.items()
+                 if k and not any(x in c.name.lower() for x in s.exclude_companies)}
+    return companies, errors
 
 
 def opener(c: Company) -> str:
@@ -145,7 +96,7 @@ def to_row(c: Company) -> dict:
         "Fit": c.fit, "Reach": c.reach, "Company": c.name, "Company LinkedIn": c.linkedin_url,
         "Website": c.website, "Size": c.size or "", "What they do": c.what_they_do,
         "Category": c.category, "GTM fit": "" if c.gtm_fit is None else c.gtm_fit,
-        "Source": ", ".join(sorted({j.source for j in c.jobs if j.source})) or "yc",
+        "Source": ", ".join(sorted({j.source for j in c.jobs if j.source})),
         "Sells to": c.sells_to, "Where I can help": c.where_we_help, "Signal": c.signal,
         "Newest post": c.newest_post, "Job links": "\n".join(j.url for j in c.jobs[:3]),
         "Why they fit": c.fit_reason,
@@ -155,59 +106,54 @@ def to_row(c: Company) -> dict:
         "Backup LinkedIn": b.linkedin if b else "",
         "Job poster name": c.poster.name if c.poster else "", "Job poster title": c.poster.title if c.poster else "",
         "Job poster LinkedIn": c.poster.linkedin if c.poster else "",
-        "Opener": opener(c), "Find email": "FALSE", "Status": "New",
+        "Opener": opener(c), "Status": "New",
     }
 
 
-BATCH = 20                                   # save to the sheet every 20 companies
-
-
-def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company, str]], list[Company]]:
-    """Qualify -> score -> find people for one batch. Returns (leads, skipped, left_for_next_run)."""
-    keep, skipped = [], []
-    for n, c in enumerate(batch):
+def process(batch: list[Company], s) -> tuple[list[Company], list[tuple[Company, str]], str]:
+    """Qualify -> score -> find people for one batch.
+    Returns (leads, skipped, stop_reason). stop_reason is set when the AI became unusable (bad key, no credit):
+    the companies not yet judged are NOT recorded anywhere, so the next run tries them again."""
+    keep: list[Company] = []
+    skipped: list[tuple[Company, str]] = []
+    stop = ""
+    for c in batch:
         if c.size is not None and not (s.size_min <= c.size <= s.size_max):
-            skipped.append((c, f"size {c.size} outside {s.size_min}-{s.size_max}"))   # no AI call wasted
-            log.info("  %-30s skipped: %d employees", c.name[:30], c.size)
+            skipped.append((c, f"size {c.size} outside {s.size_min}-{s.size_max}"))     # no AI call wasted
             continue
-        describe(c, s)
-        verdict = qualify.ask_llm(c, s)
-        if qualify.out_of_quota():
-            left = batch[n:]
-            return find_people(keep, s, skipped), skipped, left
+        qualify.describe(c, s.serper_key)
+        if not qualify.build_text(c):
+            skipped.append((c, "no text to judge (no job post, About text or website)"))
+            continue
+        try:
+            verdict = qualify.classify(c, s)
+        except qualify.LLMUnavailable as exc:
+            stop = str(exc)
+            break
+        if not verdict:                       # this one call failed: leave the company alone, retry next run
+            log.warning("  %-30s AI gave no answer: will be tried again next run", c.name[:30])
+            continue
         qualify.apply_verdict(c, verdict)
         c.intent = scoring.intent_score(c)
         c.fit = scoring.fit_score(c, s.size_min, s.size_max)
-        if c.is_staffing:
-            skipped.append((c, "staffing / recruitment / BPO"))
-        elif c.is_consumer:
-            skipped.append((c, f"sells to consumers ({c.category})"))
-        elif c.sales_role is False:
-            skipped.append((c, f"job isn't an outbound sales role ({c.jobs[0].title if c.jobs else '?'})"))
-        elif c.gtm_fit is not None and c.gtm_fit < s.min_gtm_fit:
-            skipped.append((c, f"low GTM fit {c.gtm_fit}/10: {c.fit_reason}"))
-        elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with perfect reach
+        if c.skip:
+            skipped.append((c, c.skip_reason or "matches one of your skip_if rules"))
+        elif c.role_match is False:
+            skipped.append((c, f"job isn't the kind of role you track ({c.jobs[0].title if c.jobs else '?'})"))
+        elif c.gtm_fit is None or c.gtm_fit < s.min_gtm_fit:
+            skipped.append((c, f"low fit {c.gtm_fit}/10: {c.fit_reason}"))
+        elif c.intent + c.fit + 20 < s.min_score:            # can't pass even with a perfect contact
             skipped.append((c, "low intent + fit"))
         else:
             keep.append(c)
-        log.info("  %-30s gtm %s  intent %2d  fit %2d  %s", c.name[:30],
-                 "-" if c.gtm_fit is None else c.gtm_fit, c.intent, c.fit, c.what_they_do[:50])
-    return find_people(keep, s, skipped), skipped, []
-
-
-def find_people(keep: list[Company], s, skipped: list) -> list[Company]:
-    """Decision makers (persona waterfall), only for companies still in the running."""
-    leads = []
+        log.info("  %-30s fit %s  intent %2d  %s", c.name[:30], "-" if c.gtm_fit is None else c.gtm_fit,
+                 c.intent, c.what_they_do[:50])
+    contacts.find_contacts(keep, s)
     for c in keep:
-        contacts.find_contacts(c, s.raw, s.serper_key)
-        c.reach = scoring.reach_score(c)
-        if c.score >= s.min_score:
-            leads.append(c)
-        else:
-            skipped.append((c, "low score"))
+        c.reach = scoring.reach_score(c, s.reach_points)
         log.info("  %-30s %3d/100  %s", c.name[:30], c.score,
                  f"{c.primary.name} ({c.primary.title})" if c.primary else "no contact found")
-    return leads
+    return keep, skipped, stop
 
 
 def save(store, leads: list[Company], skipped: list[tuple[Company, str]]) -> None:
@@ -216,21 +162,6 @@ def save(store, leads: list[Company], skipped: list[tuple[Company, str]]) -> Non
     store.append([to_row(c) for c in leads])
     store.skip([{"Key": c.key, "Date": date.today().isoformat(), "Company": c.name, "Score": c.score,
                  "Reason": why} for c, why in skipped])
-
-
-def to_pending(c: Company) -> dict:
-    return {"name": c.name, "linkedin_url": c.linkedin_url, "description": c.description[:3000],
-            "website": c.website, "size": c.size, "jobs": [asdict(j) for j in c.jobs],
-            "poster": asdict(c.poster) if c.poster else None}
-
-
-def from_pending(d: dict) -> Company:
-    c = Company(name=d["name"], linkedin_url=d.get("linkedin_url", ""), description=d.get("description", ""),
-                website=d.get("website", ""), size=d.get("size"))
-    c.jobs = [Job(**j) for j in d.get("jobs", [])]
-    if d.get("poster"):
-        c.poster = Contact(**d["poster"])
-    return c
 
 
 def main() -> int:
@@ -242,45 +173,34 @@ def main() -> int:
     started = time.time()
     store = open_store(s)
 
-    # 1. Collect + dedupe against everything we've ever stored
-    log.info("STEP 1/4  Collecting jobs")
-    linkedin_apify.REUSE_LATEST_TODAY["on"] = a.reuse_apify
-    seen_jobs = store.seen_jobs()                # every job id fetched before, by any run (Apify or free)
-    known_jobs = set(seen_jobs)
-    companies = gather(s, days, quick=bool(a.max_companies), seen_jobs=seen_jobs)
-    waiting = {c.key: c for c in map(from_pending, store.pending())}
-    for k, c in waiting.items():                 # companies parked last time because the AI ran out
-        companies.setdefault(k, c)
-    known = store.keys()
+    log.info("STEP 1/3  Collecting jobs")
+    companies, errors = gather(s, days, quick=bool(a.max_companies))
+    known = store.keys()                         # everything ever saved or skipped
     new = [c for k, c in companies.items() if k not in known]
-    log.info("  %d companies hiring (%d from the waiting list), %d already in your sheet, %d new",
-             len(companies), len(waiting), len(companies) - len(new), len(new))
+    log.info("  %d companies hiring, %d already known, %d new", len(companies), len(companies) - len(new), len(new))
     if a.max_companies:
         new = new[:a.max_companies]
 
-    # 2-4 in batches, saving after each batch, so a crash or Ctrl+C loses at most one batch.
+    log.info("STEP 2/3  Qualifying and finding people, saving every %d companies", BATCH)
     total_leads = total_skipped = 0
-    parked: list[Company] = []
     for i in range(0, len(new), BATCH):
         batch = new[i:i + BATCH]
         log.info("BATCH %d-%d of %d", i + 1, i + len(batch), len(new))
-        leads, skipped, left = process(batch, s)
+        leads, skipped, stop = process(batch, s)
         save(store, leads, skipped)
         total_leads += len(leads)
         total_skipped += len(skipped)
-        if left:                                  # AI used up: park this batch's rest + everything after it
-            parked = left + new[i + BATCH:]
+        if stop:
+            errors.append(f"AI unavailable: {stop}")
+            log.error("AI unavailable: %s. Stopping. Companies not yet judged will be tried again next run.", stop)
             break
-    if parked or not a.max_companies:            # test runs don't clear the waiting list
-        store.set_pending([to_pending(c) for c in parked])
-    if not a.max_companies:                      # test runs only look at a few companies: don't mark the rest as done
-        store.add_seen_jobs({k: v for k, v in seen_jobs.items() if k not in known_jobs})
-    if parked:
-        log.warning("%d companies are waiting for the AI. They'll be checked first on your next run.",
-                    len(parked))
 
-    log.info("Done in %.0fs. %d new leads, %d skipped, %d waiting. Serper credits used: %d",
-             time.time() - started, total_leads, total_skipped, len(parked), CALLS["count"])
+    log.info("STEP 3/3  Done in %.0fs. %d new leads, %d skipped. Serper credits used: %d",
+             time.time() - started, total_leads, total_skipped, CALLS["count"])
+    if errors:
+        for e in errors:
+            log.error("PROBLEM: %s", e)
+        return 1
     return 0
 
 

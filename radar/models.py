@@ -42,15 +42,15 @@ class Company:
     website: str = ""
     size: int | None = None
     description: str = ""         # job description or homepage text fed to the LLM
+    about: str = ""               # the company's own LinkedIn "About" text (Apify), the best "what do they do" signal
+    industries: str = ""          # LinkedIn industry label(s) for the company or job
 
     # Filled by qualify.py
-    is_b2b: bool | None = None
-    sales_led: bool | None = None
-    is_staffing: bool | None = None   # staffing / recruitment / BPO firms get dropped
-    is_consumer: bool | None = None   # sells to individuals -> dropped
-    sales_role: bool | None = None    # the AI read the job post: is it really an outbound / new-business sales job?
+    skip: bool | None = None          # the AI matched one of your skip_if rules (e.g. staffing firm)
+    skip_reason: str = ""             # short reason for that match
+    role_match: bool | None = None    # the AI read the job post: is it the kind of role you track (job_must_be)?
     category: str = ""                # e.g. "B2B SaaS", "plywood manufacturer"
-    gtm_fit: int | None = None        # 0-10: how much a GTM engineer could help them (the AI's judgement)
+    gtm_fit: int | None = None        # 0-10: how good a customer this is for your offer (the AI's judgement)
     what_they_do: str = ""
     sells_to: str = ""            # who their customers are
     where_we_help: str = ""       # where my automation fits into their sales process
