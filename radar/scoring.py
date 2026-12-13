@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from .models import Company
 
 # Used when config.yaml has no reach_points. Persona name -> points. 0 means "never pick this person".
-DEFAULT_REACH = {"founder": 20, "ceo": 20, "head_sales": 18, "head_growth": 18, "revops": 14,
+DEFAULT_REACH = {"founder": 20, "ceo": 20, "head_sales": 18, "head_growth": 18, "revops": 14, "sales_manager": 14,
                  "talent": 0, "hr": 0, "other": 8, "backup_bonus": 2}
 
 

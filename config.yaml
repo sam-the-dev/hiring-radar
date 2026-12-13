@@ -147,8 +147,9 @@ persona_brackets:
 persona_keywords:
   founder:     ["founder", "co-founder", "cofounder", "owner", "proprietor"]
   ceo:         ["ceo", "chief executive", "managing director"]
-  head_sales:  ["head of sales", "vp sales", "vp of sales", "vice president sales", "sales director", "director of sales", "chief revenue", "cro", "head of business development"]
+  head_sales:  ["head of sales", "sales head", "head sales", "vp sales", "vp of sales", "vice president sales", "sales director", "director of sales", "director sales", "director business development", "business development director", "vp business development", "head of business development", "chief revenue", "cro"]
   head_growth: ["head of growth", "growth lead", "vp growth", "head of marketing", "cmo", "chief marketing"]
+  sales_manager: ["sales manager", "business development manager", "bd manager", "sales lead", "business head", "regional sales", "sales and marketing director", "project director sales"]
   revops:      ["revenue operations", "revops", "sales operations", "gtm"]
   talent:      ["talent acquisition", "head of talent", "recruiter"]
   hr:          ["human resources", "hr head", "head of people", "people operations", "hr"]
@@ -161,6 +162,7 @@ reach_points:
   head_sales: 18
   head_growth: 18
   revops: 14
+  sales_manager: 14
   other: 8
   talent: 0
   hr: 0

@@ -108,7 +108,7 @@ If a run fails, it turns red and GitHub emails you. See "When something goes wro
 | Score | Intent + Fit + Reach, out of 100 |
 | Intent | 0 to 40. How many jobs the company has open, and how fresh they are |
 | Fit | 0 to 40. The AI's 0 to 10 rating times 3, plus 10 if the company size is in range |
-| Reach | 0 to 20. Points for the role of the Primary contact: founder 20, head of sales 18, a manager 14, anyone else 8, none 0, plus 2 for a backup |
+| Reach | 0 to 20. Points for the role of the Primary contact: founder or CEO 20, head of sales or growth 18, a sales manager or revenue-operations person 14, anyone else 8, HR or recruiter or no contact 0, plus 2 for a backup |
 | GTM fit | The AI's 0 to 10 rating |
 | Where I can help | One concrete idea tied to the job post |
 | Primary and Backup | The people to contact, with title and LinkedIn link |

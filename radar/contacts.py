@@ -37,13 +37,18 @@ def persona_order(size: int | None, brackets: list) -> list[str]:
     return brackets[-1]["order"]
 
 
+def _words(text: str) -> str:
+    """'Director - Sales' and 'Director, Sales' both become ' director sales '."""
+    return " " + " ".join(re.findall(r"[a-z0-9]+", text.lower())) + " "
+
+
 def match_persona(title: str, order: list[str], keywords: dict) -> str:
     """Which persona a job title belongs to: the first of `order`, then any other persona in `keywords`.
-    "other" when nothing matches."""
-    t = f" {title.lower()} "
+    "other" when nothing matches. Punctuation is ignored."""
+    t = _words(title)
     for persona in order + [p for p in keywords if p not in order]:
         for kw in keywords.get(persona, []):
-            if re.search(rf"(?<![a-z]){re.escape(kw.lower())}(?![a-z])", t):
+            if _words(kw) in t:
                 return persona
     return "other"
 

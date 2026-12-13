@@ -195,6 +195,13 @@ class PickingContacts(unittest.TestCase):
     def test_only_hr_found_means_blank(self):
         self.assertEqual(contacts.pick_people(self.rows()[:1], Company(name="A", size=20), settings()), [])
 
+    def test_punctuation_in_titles_is_ignored(self):
+        kw = {"head_sales": ["director sales", "head of sales"], "sales_manager": ["sales manager"]}
+        for title in ("Director - Sales", "Director, Sales", "Head of Sales"):
+            self.assertEqual(contacts.match_persona(title, ["head_sales"], kw), "head_sales")
+        self.assertEqual(contacts.match_persona("Regional Sales Manager", ["head_sales"], kw), "sales_manager")
+        self.assertEqual(contacts.match_persona("CTO", ["head_sales"], kw), "other")
+
     def test_unknown_size_uses_smallest_bracket(self):
         self.assertEqual(contacts.persona_order(None, RAW["persona_brackets"]), ["founder", "ceo", "head_sales"])
 
