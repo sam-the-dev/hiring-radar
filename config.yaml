@@ -1,48 +1,20 @@
-# Hiring Radar settings. Edit this file, not the code.
+# Hiring Radar settings. Edit this file, not the code. README.md explains every block.
+# The sections are in the order you will want to change them: WHAT to search, WHO is a good lead, HOW to rank.
 
-location: India              # country (used when "locations" below is empty)
+# ---------------------------------------------------------------- 1. WHAT to search
 
 # Cities to search. Write them the way LinkedIn shows them in its location box.
-# LinkedIn also includes jobs ~25 miles around each city (Delhi -> Noida/Faridabad, Chandigarh -> Panchkula).
+# LinkedIn also includes jobs ~25 miles around each city (Delhi -> Noida/Faridabad).
 locations:
   - Gurugram, Haryana, India
   - Delhi, India
   - Chandigarh, India
   - Mohali, Punjab, India
-posted_within_days: 30       # first run: 30 to backfill. Daily runs: 1 or 2.
+posted_within_days: 30       # first run: 30 to backfill. Daily runs pass --days 2 (see the GitHub workflow).
 
 # Which job-title families to search. Each family = lookalike titles that mean the same job.
+# Only the families listed in search_families are used. Add your own families below.
 search_families: [SDR]
-
-# true = ONE LinkedIn search per city for all titles: "SDR" OR "BDR" OR "Sales Development Representative" ...
-# Fast, and a job matching 2 titles is fetched (and paid for on Apify) only once. Keep it true.
-# (false = one search per title per city: 9x more searches, can take many hours in free mode.)
-boolean_search: true
-
-# First, free job-title check (before any AI). LinkedIn also returns jobs that only MENTION your words.
-#   loose = keep a job if its title has one of your titles OR any word below (BDE, Inside Sales Executive...),
-#           then the AI reads the job DESCRIPTION and decides if it's really an outbound sales role.
-#   true  = title must contain one of your exact titles (strict, drops BDE jobs).
-#   false = keep everything (the AI checks all of them; costs more).
-title_must_match: loose
-title_keywords:
-  - Sales
-  - Business Development
-  - BDE
-  - Lead Generation
-  - Client Acquisition
-  - Inside Sales
-  - Telesales
-  - Tele Sales
-  - Pre-Sales
-  - Presales
-  - Growth
-  - Partnerships
-  - Outreach
-
-# If Apify can't run (credits used up, token missing, Apify down), use the free LinkedIn mode instead.
-linkedin_fallback: guest     # guest | none
-
 title_families:
   SDR:
     - Sales Development Representative
@@ -68,21 +40,34 @@ title_families:
     - Workflow Automation
     - n8n
 
-sources:
-  linkedin: true             # LinkedIn jobs (no login). Main source.
-  ats: false                 # OFF (12-12): ~0 jobs in our cities for 10-24 Serper credits a run. Lever / Greenhouse / Ashby via Google
-  yc: true                   # YC companies marked "hiring" in your location (no job titles, so a smaller intent score)
+# true  = ONE search per city for all titles: "SDR" OR "BDR" OR ... Cheap and fast. Keep it true.
+# false = one search per title per city (many more searches).
+boolean_search: true
 
-# How to read LinkedIn jobs:
-#   apify  = fast (parallel, Apify's proxies), ~$1 per 1,000 jobs. Needs APIFY_TOKEN in .env.
-#   guest  = free, calls LinkedIn's public pages directly with 2-4s waits (slow: up to an hour for a backfill).
-linkedin_mode: apify
-apify_actor: curious_coder/linkedin-jobs-scraper   # also works: leadharbor/..., fetch_cat/linkedin-jobs-scraper
-apify_max_per_title: 500     # max jobs per search (= per city). 4 cities x 500 = 2,000 jobs, about $4 on Apify.
-free_max_pages: 30           # free mode: max pages per city (10 jobs each). 4 cities x 30 pages = about 10-30 minutes.
-apify_company_details: true   # company size, website, description per job (slower run; check actor pricing)
+# Free job-title check BEFORE the AI. LinkedIn also returns jobs that only MENTION your words.
+#   loose = keep a job if its title has one of your titles OR any word in title_keywords below
+#   true  = title must contain one of your exact titles
+#   false = keep everything (the AI checks all of them; costs more)
+title_must_match: loose
+title_keywords:
+  - Sales
+  - Business Development
+  - BDE
+  - Lead Generation
+  - Client Acquisition
+  - Inside Sales
+  - Telesales
+  - Tele Sales
+  - Pre-Sales
+  - Presales
+  - Growth
+  - Partnerships
+  - Outreach
 
-# Companies to always skip (job aggregators, staffing firms posting for clients). Lowercase.
+apify_max_per_title: 500     # max jobs per search (= per city). 4 cities x 500 = 2,000 jobs, about $2 to $4 on Apify.
+apify_company_details: true  # also fetch company size, website and About text per job (needed for good AI answers)
+
+# Companies to always skip (job boards, agencies posting for clients). Lowercase, matched inside the name.
 exclude_companies:
   - jobgether
   - naukri
@@ -95,46 +80,90 @@ exclude_companies:
   - teamlease
   - quess
 
-company_size: {min: 10, max: 500}
+# ---------------------------------------------------------------- 2. WHO is a good lead
+# These four blocks are read by the AI. Rewrite them in plain English for YOUR business.
+# (README.md has a ready example for a recruiting agency.)
 
-# Who to contact. The tool picks the bracket by company size, then tries personas in order.
-# It saves the best match as Primary and the next different person as Backup.
-persona_brackets:
-  - {max_size: 50,    order: [founder, ceo, head_sales, head_growth]}
-  - {max_size: 200,   order: [head_sales, head_growth, revops, founder, ceo]}
-  - {max_size: 99999, order: [head_sales, revops, talent, hr]}
-default_bracket_when_size_unknown: 0     # index into persona_brackets (0 = small company list)
-
-persona_keywords:
-  founder:     ["founder", "co-founder", "cofounder"]
-  ceo:         ["ceo", "chief executive"]
-  head_sales:  ["head of sales", "vp sales", "vp of sales", "vice president sales", "sales director", "director of sales", "chief revenue", "cro"]
-  head_growth: ["head of growth", "growth lead", "vp growth", "head of marketing", "cmo"]
-  revops:      ["revenue operations", "revops", "sales operations", "gtm"]
-  talent:      ["talent acquisition", "head of talent", "recruiter"]
-  hr:          ["human resources", "hr head", "head of people", "people operations"]
-
-# Score = Intent (max 40) + Fit (max 40) + Reachability (max 20) = 0..100
-# Fit = AI's gtm_fit (0-10) x 3 + 10 if size is in range.
-min_score: 55
-# The AI rates each company 0-10 for "how much could a GTM engineer help them".
-# Below this number the company is skipped no matter what (6 = keeps agencies/IT services and up,
-# drops manufacturing/dealer businesses like the plywood one, consumer brands and staffing).
-min_gtm_fit: 6
-
-# AI models tried in order, written as provider/model. Free Groq models first, paid OpenAI last.
-# A step is skipped if its key is missing in .env. When a model hits its daily limit we use the next.
-# When all run out, the remaining companies wait in output/pending.json and are checked first on the next run.
-llm_models:
-  - openai:gpt-6-luna          # paid, OpenAI only. ~$0.0003 per company with the new prompt, so $5 = ~15,000 companies
-  # Free Groq backups (remove the # to switch them back on; they run BEFORE OpenAI if placed above it):
-  # - groq:openai/gpt-oss-120b
-  # - groq:openai/gpt-oss-20b
-
-# What YOU offer. The AI uses this to write the "Where I can help" column for each company.
-# Change it any time (e.g. for AcquireFlow later) and new rows will use the new text.
+# What YOU sell. The AI uses it to write the "Where I can help" column.
 my_offer: >
   I'm a GTM engineer. I build Python and n8n automations for sales teams:
   finding companies that show buying signals (hiring, funding, growth), enriching them
   with decision makers and verified emails, scoring them, and feeding clean lead lists
   and personalised first lines to SDRs so they spend time selling, not researching.
+
+# What a good customer looks like. Say who is strongest, who is medium, who is weak.
+ideal_customer: >
+  B2B companies that win customers through repeatable outbound: prospecting, sales conversations, SDRs
+  booking meetings. Strongest: B2B software and tech companies selling to businesses. Strong: B2B agencies,
+  IT services and consulting. Medium: manufacturing, trading, logistics and distribution, where sales often
+  depend on dealers and relationships. Weak: B2B companies where it is unclear how they win customers.
+  Poor: businesses that sell to individuals.
+
+# Companies to always reject, whatever else is true. One plain-English rule per line.
+skip_if:
+  - Staffing, recruitment, manpower supply, outsourcing, BPO, call centers or job portals, even if they hire their own salespeople
+  - Companies that sell mainly to individuals (consumers, students, patients, home buyers, borrowers, insurance customers)
+
+# What counts as a real hiring signal. The AI reads the job post, not just its title.
+job_must_be: >
+  Winning NEW business customers: prospecting, lead generation, cold calling or emailing companies, booking
+  meetings or demos, inside sales or business development. NOT customer support, voice or chat process work,
+  account servicing only, collections, admissions or student counselling, retail or walk-in sales, or field
+  visits to shops.
+
+company_size: {min: 10, max: 500}   # employees. Companies outside this range are skipped before any AI call.
+
+# ---------------------------------------------------------------- 3. HOW to rank and filter
+# Score = Intent (0-40) + Fit (0-40) + Reach (0-20) = 0..100
+#   Intent = how many jobs, how fresh
+#   Fit    = the AI's 0-10 rating x 3, plus 10 if the size is in range (5 if unknown)
+#   Reach  = who we found to contact (reach_points below). A missing contact never drops a lead, it only ranks it lower.
+min_score: 55        # a company is kept when Intent + Fit + 20 is at least this
+min_gtm_fit: 6       # the AI's 0-10 rating. Below this the company is skipped no matter what.
+                     # (6 keeps agencies and IT services, drops manufacturing, consumer brands and staffing)
+
+# The AI model. Any OpenAI-compatible API works: change base_url and the key in .env.
+#   OpenAI:  https://api.openai.com/v1   Groq: https://api.groq.com/openai/v1   OpenRouter: https://openrouter.ai/api/v1
+# The model must support structured JSON output ("json_schema").
+llm:
+  model: gpt-6-luna
+  base_url: https://api.openai.com/v1
+  reasoning_effort: low      # for "thinking" models. Remove the line for models that don't take it.
+
+# ---------------------------------------------------------------- 4. WHO to contact
+# Finds founders and senior leaders from the company's website domain (Apify, about $3 per 1,000 people).
+contacts:
+  actor: b2bsearch/domain-to-decision-makers
+  per_company: 4                                   # people asked for per company
+  roles: [founder, cxo, vp, director]              # levels the actor may return
+
+# Preferred persona order by company size. The first match is Primary, the next different person is Backup.
+persona_brackets:
+  - {max_size: 50,    order: [founder, ceo, head_sales, head_growth]}
+  - {max_size: 200,   order: [head_sales, head_growth, revops, founder, ceo]}
+  - {max_size: 99999, order: [head_sales, revops, head_growth, ceo]}
+
+# Words in a job title that put a person in a persona.
+persona_keywords:
+  founder:     ["founder", "co-founder", "cofounder", "owner", "proprietor"]
+  ceo:         ["ceo", "chief executive", "managing director"]
+  head_sales:  ["head of sales", "sales head", "head sales", "vp sales", "vp of sales", "vice president sales", "sales director", "director of sales", "director sales", "director business development", "business development director", "vp business development", "head of business development", "chief revenue", "cro"]
+  head_growth: ["head of growth", "growth lead", "vp growth", "head of marketing", "cmo", "chief marketing"]
+  sales_manager: ["sales manager", "business development manager", "bd manager", "sales lead", "business head", "regional sales", "sales and marketing director", "project director sales"]
+  revops:      ["revenue operations", "revops", "sales operations", "gtm"]
+  talent:      ["talent acquisition", "head of talent", "recruiter"]
+  hr:          ["human resources", "hr head", "head of people", "people operations", "hr"]
+
+# Reach points (max 20) by the PRIMARY contact's persona. 0 = never pick that person (a blank beats a wrong name).
+# "other" = anyone else with a profile. "backup_bonus" is added when a backup exists.
+reach_points:
+  founder: 20
+  ceo: 20
+  head_sales: 18
+  head_growth: 18
+  revops: 14
+  sales_manager: 14
+  other: 8
+  talent: 0
+  hr: 0
+  backup_bonus: 2
